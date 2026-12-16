@@ -3,3 +3,6 @@ SESSION_SECRET=replace-with-a-long-random-string
 # GitHub OAuth app (callback URL: http://localhost:8787/auth/callback for dev)
 GITHUB_CLIENT_ID=your-github-oauth-client-id
 GITHUB_CLIENT_SECRET=your-github-oauth-client-secret
+# Encrypts the OpenRouter keys users save for Computer Use (at least 32 characters; `openssl rand -base64 48`).
+# Without it Computer Use is switched off.
+KEY_ENCRYPTION_KEY=replace-with-another-long-random-string

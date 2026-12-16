@@ -1,4 +1,7 @@
-// doremote portal — vanilla ES module, no build step.
+// doremote portal: vanilla ES modules, no build step.
+
+import { AuthError, api, githubIcon, h, setStatusBadge, statusBadge, timeAgo } from "./dom.js";
+import { renderViewer } from "./viewer.js";
 
 const app = document.getElementById("app");
 
@@ -15,66 +18,6 @@ const REFRESH_MS = 5000;
 
 let me = null;
 let cleanupView = null;
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-class AuthError extends Error {}
-
-async function api(path, { method = "GET", body } = {}) {
-  const init = { method, credentials: "same-origin", headers: {} };
-  if (body !== undefined) {
-    init.headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(body);
-  }
-  const res = await fetch(path, init);
-  if (res.status === 401) throw new AuthError("Not signed in");
-  if (!res.ok) {
-    let message = "";
-    try {
-      message = (await res.json()).error ?? "";
-    } catch {
-      // Non-JSON error body.
-    }
-    throw new Error(message || `Request failed (HTTP ${res.status})`);
-  }
-  return res.status === 204 ? null : res.json();
-}
-
-/** Tiny DOM builder: h("div", { class: "x", onclick: fn, hidden: true }, "text", child). */
-function h(tag, props = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value === undefined || value === null || value === false) continue;
-    if (key.startsWith("on") && typeof value === "function") el.addEventListener(key.slice(2), value);
-    else if (key === "class") el.className = value;
-    else if (key in el && typeof value !== "string") el[key] = value;
-    else el.setAttribute(key, value === true ? "" : value);
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
-  }
-  return el;
-}
-
-function timeAgo(ms) {
-  if (!ms) return "never";
-  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  if (s < 45) return "just now";
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m} min ago`;
-  const hrs = Math.round(m / 60);
-  if (hrs < 24) return `${hrs} h ago`;
-  const days = Math.round(hrs / 24);
-  if (days < 30) return `${days} d ago`;
-  return new Date(ms).toLocaleDateString();
-}
-
-function capitalize(text) {
-  return text ? text[0].toUpperCase() + text.slice(1) : text;
-}
 
 function signInHref() {
   return `/auth/login?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
@@ -103,9 +46,19 @@ async function route() {
       return renderFatal(err);
     }
   }
-  const match = /^#\/view\/([0-9a-f-]{36})$/.exec(location.hash);
-  if (match) renderViewer(match[1]);
-  else renderMachines();
+  const view = /^#\/view\/([0-9a-f-]{36})$/.exec(location.hash);
+  if (view) {
+    cleanupView = renderViewer(view[1], {
+      mount: app,
+      isSignedIn: () => me !== null,
+      onAuthExpired: () => (me = null),
+      reroute: route,
+    });
+  } else if (location.hash === "#/account") {
+    renderAccount();
+  } else {
+    renderMachines();
+  }
 }
 
 window.addEventListener("hashchange", route);
@@ -115,38 +68,24 @@ route();
 // Signed out / fatal
 // ---------------------------------------------------------------------------
 
-function githubIcon() {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "18");
-  svg.setAttribute("height", "18");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("fill", "currentColor");
-  path.setAttribute(
-    "d",
-    "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z",
-  );
-  svg.append(path);
-  return svg;
-}
-
 function renderSignedOut() {
+  document.title = "doremote";
   app.replaceChildren(
     h(
       "main",
-      { class: "hero" },
-      h("div", { class: "hero-card" }, [
-        h("div", { class: "logo" }, h("span", { class: "logo-mark" }), "doremote"),
-        h("h1", {}, "Your computers, from any browser."),
+      { class: "gate" },
+      h(
+        "div",
+        { class: "gate-panel" },
+        h("div", { class: "logo" }, "doremote"),
+        h("h1", {}, "Sign in to reach your computers"),
         h(
           "p",
           { class: "muted" },
-          "Run the doremote connector on a Mac or Windows PC, pair it with your GitHub account, and control it from here.",
+          "Run the doremote app on a Mac or Windows PC, pair it with your GitHub account, and control it from this browser.",
         ),
-        h("a", { class: "btn btn-github", href: signInHref() }, githubIcon(), "Sign in with GitHub"),
-      ]),
+        h("a", { class: "btn btn-primary btn-lg", href: signInHref() }, githubIcon(), "Sign in with GitHub"),
+      ),
     ),
   );
 }
@@ -155,22 +94,24 @@ function renderFatal(err) {
   app.replaceChildren(
     h(
       "main",
-      { class: "hero" },
-      h("div", { class: "hero-card" }, [
-        h("div", { class: "logo" }, h("span", { class: "logo-mark" }), "doremote"),
-        h("h1", {}, "Something went wrong"),
+      { class: "gate" },
+      h(
+        "div",
+        { class: "gate-panel" },
+        h("div", { class: "logo" }, "doremote"),
+        h("h1", {}, "doremote couldn't load"),
         h("p", { class: "muted" }, err instanceof Error ? err.message : String(err)),
-        h("button", { class: "btn btn-primary", onclick: () => route() }, "Retry"),
-      ]),
+        h("button", { class: "btn btn-primary", type: "button", onclick: () => route() }, "Retry"),
+      ),
     ),
   );
 }
 
 // ---------------------------------------------------------------------------
-// Machine list
+// Shell
 // ---------------------------------------------------------------------------
 
-function topbar() {
+function topbar(current) {
   const signOut = async () => {
     try {
       await fetch("/auth/logout", { method: "POST", credentials: "same-origin" });
@@ -179,50 +120,52 @@ function topbar() {
       showSignedOut();
     }
   };
+  const navLink = (href, label, key) =>
+    h("a", { class: "nav-link", href, "aria-current": current === key ? "page" : null }, label);
   return h(
     "header",
     { class: "topbar" },
-    h("a", { class: "logo", href: "#/" }, h("span", { class: "logo-mark" }), "doremote"),
+    h("a", { class: "logo", href: "#/" }, "doremote"),
+    h("nav", { class: "nav", "aria-label": "Sections" }, navLink("#/", "Machines", "machines"), navLink("#/account", "Account", "account")),
+    h("span", { class: "spacer" }),
     h(
       "div",
       { class: "user" },
       me.avatar ? h("img", { class: "avatar", src: me.avatar, alt: "", referrerpolicy: "no-referrer" }) : null,
       h("span", { class: "user-login" }, me.login),
-      h("button", { class: "btn btn-ghost btn-sm", onclick: signOut }, "Sign out"),
+      h("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: signOut }, "Sign out"),
     ),
   );
 }
 
+// ---------------------------------------------------------------------------
+// Machine list
+// ---------------------------------------------------------------------------
+
 function renderMachines() {
-  const grid = h("div", { class: "machine-grid" });
+  document.title = "Machines | doremote";
+  const list = h("ul", { class: "machines" });
   const empty = h(
     "div",
     { class: "empty", hidden: true },
-    h("div", { class: "empty-icon" }),
     h("h2", {}, "No machines yet"),
     h(
       "p",
       { class: "muted" },
-      "Install and start the doremote connector on a Mac or Windows PC. It opens this site to pair with your account; the machine then shows up here.",
+      "Install and start the doremote app on a Mac or Windows PC. It opens this site to pair with your account, and the machine then shows up here.",
     ),
-  );
-  const banner = h("div", { class: "banner banner-error", hidden: true });
-  const loading = h("div", { class: "loading" }, h("div", { class: "spinner" }));
-
-  app.replaceChildren(
-    topbar(),
     h(
-      "main",
-      { class: "container" },
-      h("div", { class: "section-head" }, h("h1", {}, "Machines")),
-      banner,
-      loading,
-      grid,
-      empty,
+      "a",
+      { class: "btn", href: "https://github.com/AVeryLostNomad/doremote/releases/latest", target: "_blank", rel: "noopener noreferrer" },
+      "Download the app",
     ),
   );
+  const banner = h("div", { class: "banner banner-error", role: "alert", hidden: true });
+  const loading = h("div", { class: "loading" }, h("div", { class: "spinner", "aria-label": "Loading" }));
 
-  const cards = new Map();
+  app.replaceChildren(topbar("machines"), h("main", { class: "container" }, h("h1", {}, "Machines"), banner, loading, list, empty));
+
+  const rows = new Map();
   let disposed = false;
   let inflight = false;
 
@@ -242,18 +185,19 @@ function renderMachines() {
       const seen = new Set();
       for (const [index, machine] of machines.entries()) {
         seen.add(machine.id);
-        let card = cards.get(machine.id);
-        if (!card) {
-          card = machineCard(machine, { onRemoved: () => removeCard(machine.id), onError: showError });
-          cards.set(machine.id, card);
+        let row = rows.get(machine.id);
+        if (!row) {
+          row = machineRow(machine, { onRemoved: () => removeRow(machine.id), onError: showError });
+          rows.set(machine.id, row);
         }
-        card.update(machine);
+        row.update(machine);
         // Keep server order without detaching nodes that are already in place (preserves input focus).
-        const at = grid.children[index] ?? null;
-        if (at !== card.el) grid.insertBefore(card.el, at);
+        const at = list.children[index] ?? null;
+        if (at !== row.el) list.insertBefore(row.el, at);
       }
-      for (const id of [...cards.keys()]) if (!seen.has(id)) removeCard(id);
-      empty.hidden = cards.size > 0;
+      for (const id of [...rows.keys()]) if (!seen.has(id)) removeRow(id);
+      empty.hidden = rows.size > 0;
+      list.hidden = rows.size === 0;
     } catch (err) {
       if (err instanceof AuthError) return showSignedOut();
       if (!disposed) showError(`Couldn't load machines: ${err.message}`);
@@ -262,21 +206,20 @@ function renderMachines() {
     }
   }
 
-  function removeCard(id) {
-    const card = cards.get(id);
-    if (!card) return;
-    card.el.remove();
-    cards.delete(id);
-    empty.hidden = cards.size > 0;
+  function removeRow(id) {
+    const row = rows.get(id);
+    if (!row) return;
+    row.el.remove();
+    rows.delete(id);
+    empty.hidden = rows.size > 0;
+    list.hidden = rows.size === 0;
   }
 
   const onVisible = () => {
     if (document.visibilityState === "visible") refresh();
   };
   document.addEventListener("visibilitychange", onVisible);
-  const timer = setInterval(() => {
-    if (document.visibilityState === "visible") refresh();
-  }, REFRESH_MS);
+  const timer = setInterval(onVisible, REFRESH_MS);
   refresh();
 
   cleanupView = () => {
@@ -286,8 +229,8 @@ function renderMachines() {
   };
 }
 
-function presetValue(w, h) {
-  return `${w}x${h}`;
+function presetValue(w, hgt) {
+  return `${w}x${hgt}`;
 }
 
 function validateResolution(w, hgt) {
@@ -298,82 +241,54 @@ function validateResolution(w, hgt) {
   return "";
 }
 
-function machineCard(initial, { onRemoved, onError }) {
+function machineRow(initial, { onRemoved, onError }) {
   let machine = initial;
   let renaming = false;
   let editingCustom = false;
   let busy = false;
 
-  const dot = h("span", { class: "dot" });
-  const nameEl = h("div", { class: "machine-name" });
-  const nameInput = h("input", {
-    class: "input name-input",
-    type: "text",
-    maxlength: "64",
-    hidden: true,
-    "aria-label": "Machine name",
-  });
-  const meta = h("div", { class: "machine-meta" });
+  const status = statusBadge("offline", "Offline");
+  const nameEl = h("span", { class: "machine-name" });
+  const nameInput = h("input", { class: "input name-input", type: "text", maxlength: "64", hidden: true, "aria-label": "Machine name" });
+  const osEl = h("span", {});
+  const versionEl = h("span", {});
+  const seenEl = h("span", {});
   const connectBtn = h("a", { class: "btn btn-primary" }, "Connect");
 
+  const resId = `res-${initial.id}`;
   const select = h(
     "select",
-    { class: "input", "aria-label": "Resolution" },
+    { class: "input", id: resId },
     PRESETS.map(([w, hgt]) => h("option", { value: presetValue(w, hgt) }, `${w} × ${hgt}`)),
     h("option", { value: "custom" }, "Custom…"),
   );
-  const customW = h("input", {
-    class: "input num",
-    type: "number",
-    min: String(LIMITS.minW),
-    max: String(LIMITS.maxW),
-    step: "2",
-    "aria-label": "Width",
-  });
-  const customH = h("input", {
-    class: "input num",
-    type: "number",
-    min: String(LIMITS.minH),
-    max: String(LIMITS.maxH),
-    step: "2",
-    "aria-label": "Height",
-  });
-  const applyBtn = h("button", { class: "btn btn-sm" }, "Apply");
-  const cancelCustomBtn = h("button", { class: "btn btn-ghost btn-sm" }, "Cancel");
+  const customW = h("input", { class: "input num", type: "number", min: String(LIMITS.minW), max: String(LIMITS.maxW), step: "2", "aria-label": "Width" });
+  const customH = h("input", { class: "input num", type: "number", min: String(LIMITS.minH), max: String(LIMITS.maxH), step: "2", "aria-label": "Height" });
+  const applyBtn = h("button", { class: "btn btn-sm", type: "button" }, "Apply");
+  const cancelCustomBtn = h("button", { class: "btn btn-ghost btn-sm", type: "button" }, "Cancel");
   const custom = h("div", { class: "custom-res", hidden: true }, customW, h("span", { class: "muted" }, "×"), customH, applyBtn, cancelCustomBtn);
 
-  const renameBtn = h("button", { class: "btn btn-ghost btn-sm" }, "Rename");
-  const saveNameBtn = h("button", { class: "btn btn-sm", hidden: true }, "Save");
-  const cancelNameBtn = h("button", { class: "btn btn-ghost btn-sm", hidden: true }, "Cancel");
-  const removeBtn = h("button", { class: "btn btn-ghost btn-sm btn-danger" }, "Remove");
+  const renameBtn = h("button", { class: "btn btn-ghost btn-sm", type: "button" }, "Rename");
+  const saveNameBtn = h("button", { class: "btn btn-sm", type: "button", hidden: true }, "Save");
+  const cancelNameBtn = h("button", { class: "btn btn-ghost btn-sm", type: "button", hidden: true }, "Cancel");
+  const removeBtn = h("button", { class: "btn btn-ghost btn-sm btn-danger", type: "button" }, "Remove");
 
   const el = h(
-    "article",
+    "li",
     { class: "machine" },
     h(
       "div",
-      { class: "machine-head" },
-      h("div", { class: "machine-icon" }, dot),
-      h("div", { class: "machine-title" }, nameEl, nameInput, meta),
-      connectBtn,
+      { class: "machine-main" },
+      h("div", { class: "machine-title" }, nameEl, nameInput, status),
+      h("div", { class: "machine-meta" }, osEl, versionEl, seenEl),
     ),
-    h(
-      "div",
-      { class: "machine-res" },
-      h("label", { class: "label" }, "Resolution"),
-      h("div", { class: "res-controls" }, select, custom),
-    ),
-    h("div", { class: "machine-actions" }, renameBtn, saveNameBtn, cancelNameBtn, h("span", { class: "spacer" }), removeBtn),
+    h("div", { class: "machine-res" }, h("label", { class: "field-label", for: resId }, "Resolution"), select, custom),
+    h("div", { class: "machine-actions" }, renameBtn, saveNameBtn, cancelNameBtn, removeBtn, connectBtn),
   );
-
-  function isPreset(w, hgt) {
-    return PRESETS.some(([pw, ph]) => pw === w && ph === hgt);
-  }
 
   function syncResolution() {
     if (editingCustom) return;
-    const preset = isPreset(machine.width, machine.height);
-    if (preset) {
+    if (PRESETS.some(([pw, ph]) => pw === machine.width && ph === machine.height)) {
       select.value = presetValue(machine.width, machine.height);
       custom.hidden = true;
     } else {
@@ -486,7 +401,7 @@ function machineCard(initial, { onRemoved, onError }) {
 
   removeBtn.addEventListener("click", async () => {
     const ok = confirm(
-      `Remove "${machine.name}"?\n\nIts connector will be signed out and has to be paired again to reconnect.`,
+      `Remove "${machine.name}"?\n\nIts doremote app will be signed out and has to be paired again to reconnect.`,
     );
     if (!ok) return;
     setBusy(true);
@@ -504,16 +419,18 @@ function machineCard(initial, { onRemoved, onError }) {
   function update(next) {
     machine = next;
     const label = machine.name || "Unnamed machine";
-    nameEl.textContent = label;
-    nameEl.title = label;
-    dot.className = `dot ${machine.online ? "dot-online" : "dot-offline"}`;
-    dot.title = machine.online ? "Online" : "Offline";
+    if (!renaming) {
+      nameEl.textContent = label;
+      nameEl.title = label;
+    }
+    setStatusBadge(status, machine.online ? "online" : "offline", machine.online ? "Online" : "Offline");
     el.classList.toggle("offline", !machine.online);
 
-    const parts = [OS_LABELS[machine.os] ?? machine.os ?? "Unknown OS"];
-    if (machine.version) parts.push(`v${machine.version.replace(/^v/, "")}`);
-    parts.push(machine.online ? "Online" : `Last seen ${timeAgo(machine.lastSeen)}`);
-    meta.textContent = parts.join(" · ");
+    osEl.textContent = OS_LABELS[machine.os] ?? machine.os ?? "Unknown OS";
+    versionEl.textContent = machine.version ? `v${machine.version.replace(/^v/, "")}` : "";
+    versionEl.hidden = !machine.version;
+    seenEl.textContent = machine.online ? "" : `Last seen ${timeAgo(machine.lastSeen)}`;
+    seenEl.hidden = machine.online;
 
     if (machine.online) {
       connectBtn.href = `#/view/${machine.id}`;
@@ -533,589 +450,169 @@ function machineCard(initial, { onRemoved, onError }) {
 }
 
 // ---------------------------------------------------------------------------
-// Viewer
+// Account
 // ---------------------------------------------------------------------------
 
-function closeMessage(code, reason) {
-  switch (code) {
-    case 4401:
-      return "Not authorized. Sign in again or re-pair the machine.";
-    case 4404:
-      return reason ? `${capitalize(reason)}.` : "The machine is offline.";
-    case 4409:
-      return "This session was opened in another window.";
-    case 1000:
-      return reason ? `${capitalize(reason)}.` : "Session ended.";
-    case 1006:
-      return "Connection lost.";
-    default:
-      return reason ? `${capitalize(reason)} (code ${code}).` : `Disconnected (code ${code}).`;
+function renderAccount() {
+  document.title = "Account | doremote";
+  const banner = h("div", { class: "banner banner-error", role: "alert", hidden: true });
+  const body = h("div", {}, h("div", { class: "loading" }, h("div", { class: "spinner", "aria-label": "Loading" })));
+  app.replaceChildren(topbar("account"), h("main", { class: "container container-narrow" }, h("h1", {}, "Account"), banner, body));
+
+  let disposed = false;
+  cleanupView = () => (disposed = true);
+
+  const showError = (message) => {
+    banner.textContent = message;
+    banner.hidden = !message;
+  };
+
+  /** Runs one account request, then redraws from the account it returns. */
+  async function request(path, init, busyControls) {
+    for (const control of busyControls) control.disabled = true;
+    try {
+      const account = await api(path, init);
+      if (disposed) return;
+      showError("");
+      draw(account);
+    } catch (err) {
+      if (err instanceof AuthError) return showSignedOut();
+      if (disposed) return;
+      showError(err.message);
+      for (const control of busyControls) control.disabled = false;
+    }
   }
-}
 
-/**
- * WebCodecs codec string ("avc1.PPCCLL") from the SPS in an Annex B access unit, or "" if the
- * access unit carries no SPS.
- */
-function h264Codec(au) {
-  const hex = (b) => b.toString(16).padStart(2, "0");
-  for (let i = 0; i + 6 < au.length; i++) {
-    // NAL units follow a 00 00 01 start code (a 4-byte 00 00 00 01 ends with the same 3 bytes).
-    if (au[i] !== 0 || au[i + 1] !== 0 || au[i + 2] !== 1) continue;
-    if ((au[i + 3] & 0x1f) === 7) return `avc1.${hex(au[i + 4])}${hex(au[i + 5])}${hex(au[i + 6])}`;
-    i += 2;
-  }
-  return "";
-}
+  function draw(account, { replacing = false } = {}) {
+    const profile = h(
+      "section",
+      { class: "panel" },
+      h("h2", {}, "Signed in"),
+      h(
+        "div",
+        { class: "profile" },
+        me.avatar ? h("img", { class: "avatar avatar-lg", src: me.avatar, alt: "", referrerpolicy: "no-referrer" }) : null,
+        h("div", {}, h("div", { class: "profile-name" }, me.name || me.login), h("div", { class: "muted" }, `github.com/${me.login}`)),
+      ),
+    );
 
-function renderViewer(machineId) {
-  const controller = new AbortController();
-  const { signal } = controller;
+    const section = h(
+      "section",
+      { class: "panel" },
+      h("h2", {}, "Computer Use"),
+      h(
+        "p",
+        { class: "muted" },
+        "An AI model can operate a connected computer for you from a chat panel in the session. It runs on your own OpenRouter account, and screenshots of the computer are sent only to OpenRouter providers that keep no data.",
+      ),
+    );
 
-  const statusDot = h("span", { class: "dot" });
-  const statusText = h("span", { class: "status-text" }, "Connecting…");
-  const fpsEl = h("span", { class: "stat" }, "— fps");
-  const resEl = h("span", { class: "stat" });
-  const titleEl = h("span", { class: "viewer-title" }, "Remote machine");
-  const fullscreenBtn = h("button", { class: "btn btn-ghost btn-sm" }, "Fullscreen");
-  const disconnectBtn = h("button", { class: "btn btn-sm btn-danger-solid" }, "Disconnect");
-  const backBtn = h("a", { class: "btn btn-ghost btn-sm", href: "#/" }, "← Machines");
+    if (!account.available) {
+      section.append(h("p", { class: "note" }, "Computer Use isn't set up on this server: it has no key to encrypt stored keys with."));
+      body.replaceChildren(profile, section);
+      return;
+    }
 
-  const canvas = h("canvas", { class: "screen", tabindex: "0", width: 0, height: 0 });
-  const ctx = canvas.getContext("2d", { alpha: false });
-
-  const overlayTitle = h("div", { class: "overlay-title" }, "Connecting…");
-  const overlayDetail = h("div", { class: "overlay-detail muted" });
-  const reconnectBtn = h("button", { class: "btn btn-primary", hidden: true }, "Reconnect");
-  const overlayBack = h("a", { class: "btn btn-ghost", href: "#/", hidden: true }, "Back to machines");
-  const overlaySpinner = h("div", { class: "spinner" });
-  const overlay = h(
-    "div",
-    { class: "overlay" },
-    h("div", { class: "overlay-card" }, overlaySpinner, overlayTitle, overlayDetail, h("div", { class: "overlay-actions" }, reconnectBtn, overlayBack)),
-  );
-
-  const stage = h("div", { class: "stage" }, canvas, overlay);
-  const root = h(
-    "div",
-    { class: "viewer" },
-    h(
-      "div",
-      { class: "toolbar" },
-      backBtn,
-      titleEl,
-      h("div", { class: "status" }, statusDot, statusText),
-      h("span", { class: "spacer" }),
-      resEl,
-      fpsEl,
-      fullscreenBtn,
-      disconnectBtn,
-    ),
-    stage,
-  );
-  app.replaceChildren(root);
-
-  // Machine name for the toolbar (best effort).
-  api("/api/machines")
-    .then((machines) => {
-      const m = machines.find((x) => x.id === machineId);
-      if (m) {
-        titleEl.textContent = m.name || "Unnamed machine";
-        document.title = `${m.name} · doremote`;
+    const key = account.openrouter;
+    if (key && !replacing) {
+      const replaceBtn = h("button", { class: "btn btn-sm", type: "button" }, "Replace");
+      const removeBtn = h("button", { class: "btn btn-ghost btn-sm btn-danger", type: "button" }, "Remove");
+      replaceBtn.addEventListener("click", () => draw(account, { replacing: true }));
+      removeBtn.addEventListener("click", () => {
+        if (!confirm("Remove the saved OpenRouter key?\n\nComputer Use stops working until you add one again.")) return;
+        request("/api/account/openrouter", { method: "DELETE" }, [replaceBtn, removeBtn]);
+      });
+      section.append(
+        h(
+          "div",
+          { class: "field" },
+          h("div", { class: "field-label" }, "OpenRouter API key"),
+          h(
+            "div",
+            { class: "key-row" },
+            h("code", { class: "key-mask" }, `sk-or-…${key.last4}`),
+            h("span", { class: "muted" }, `Saved ${new Date(key.savedAt).toLocaleDateString()}`),
+            h("span", { class: "spacer" }),
+            replaceBtn,
+            removeBtn,
+          ),
+        ),
+      );
+      if (!key.limited) {
+        section.append(
+          h(
+            "p",
+            { class: "note note-warn" },
+            "This key has no credit limit, so a task that runs away can spend your whole OpenRouter balance. ",
+            h("a", { href: "https://openrouter.ai/settings/keys", target: "_blank", rel: "noopener noreferrer" }, "Set a limit on OpenRouter"),
+            ".",
+          ),
+        );
       }
+    } else {
+      const input = h("input", {
+        class: "input",
+        id: "openrouter-key",
+        type: "password",
+        autocomplete: "off",
+        spellcheck: false,
+        placeholder: "sk-or-…",
+        required: true,
+      });
+      const saveBtn = h("button", { class: "btn btn-primary", type: "submit" }, "Save key");
+      const cancelBtn = key ? h("button", { class: "btn btn-ghost", type: "button" }, "Cancel") : null;
+      cancelBtn?.addEventListener("click", () => draw(account));
+      const form = h(
+        "form",
+        { class: "field" },
+        h("label", { class: "field-label", for: "openrouter-key" }, key ? "New OpenRouter API key" : "OpenRouter API key"),
+        h("div", { class: "key-row" }, input, saveBtn, cancelBtn),
+        h(
+          "p",
+          { class: "hint" },
+          "Create one at ",
+          h("a", { href: "https://openrouter.ai/settings/keys", target: "_blank", rel: "noopener noreferrer" }, "openrouter.ai/settings/keys"),
+          " and give it a credit limit. doremote stores it encrypted and decrypts it only to make requests for you.",
+        ),
+      );
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const value = input.value.trim();
+        if (!value) return;
+        request("/api/account/openrouter", { method: "PUT", body: { key: value } }, [input, saveBtn]);
+      });
+      section.append(form);
+      if (replacing) queueMicrotask(() => input.focus());
+    }
+
+    const modelSelect = h(
+      "select",
+      { class: "input", id: "agent-model" },
+      account.models.map((m) => h("option", { value: m.id }, m.label)),
+    );
+    modelSelect.value = account.model;
+    modelSelect.addEventListener("change", () => request("/api/account", { method: "PATCH", body: { model: modelSelect.value } }, [modelSelect]));
+    section.append(
+      h(
+        "div",
+        { class: "field" },
+        h("label", { class: "field-label", for: "agent-model" }, "Model"),
+        modelSelect,
+        h("p", { class: "hint" }, "You can also switch models from the chat panel to compare them on the same task."),
+      ),
+    );
+
+    body.replaceChildren(profile, section);
+  }
+
+  api("/api/account")
+    .then((account) => {
+      if (!disposed) draw(account);
     })
     .catch((err) => {
-      if (err instanceof AuthError) showSignedOut();
+      if (err instanceof AuthError) return showSignedOut();
+      if (disposed) return;
+      body.replaceChildren();
+      showError(`Couldn't load your account: ${err.message}`);
     });
-
-  let ws = null;
-  let live = false;
-  let lastError = "";
-  let frames = 0;
-  let bytes = 0;
-  const video = createVideoSink();
-
-  function setStatus(kind, text) {
-    statusDot.className = `dot dot-${kind}`;
-    statusText.textContent = text;
-  }
-
-  function showOverlay(title, detail, { spinner = false, actions = false } = {}) {
-    overlay.hidden = false;
-    overlayTitle.textContent = title;
-    overlayDetail.textContent = detail ?? "";
-    overlaySpinner.hidden = !spinner;
-    reconnectBtn.hidden = !actions;
-    overlayBack.hidden = !actions;
-  }
-
-  function send(msg) {
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
-  }
-
-  // ---- connection --------------------------------------------------------
-
-  function connect() {
-    live = false;
-    lastError = "";
-    video.reset();
-    pressed.clear();
-    lastMove = null;
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${proto}//${location.host}/api/machines/${encodeURIComponent(machineId)}/view`);
-    socket.binaryType = "arraybuffer";
-    ws = socket;
-    setStatus("pending", "Connecting…");
-    showOverlay("Connecting…", "", { spinner: true });
-
-    socket.addEventListener("open", () => {
-      if (ws !== socket) return;
-      setStatus("pending", "Waiting for machine…");
-      showOverlay("Waiting for machine…", "", { spinner: true });
-    });
-    socket.addEventListener("message", (ev) => {
-      if (ws !== socket) return;
-      if (typeof ev.data === "string") handleText(ev.data);
-      else handleFrame(socket, ev.data);
-    });
-    socket.addEventListener("close", (ev) => {
-      if (ws !== socket) return;
-      ws = null;
-      live = false;
-      video.reset();
-      const message = lastError || closeMessage(ev.code, ev.reason);
-      setStatus(lastError || ev.code !== 1000 ? "error" : "offline", lastError ? "Error" : "Disconnected");
-      showOverlay(lastError ? "Session failed" : "Disconnected", message, { actions: true });
-      if (ev.code === 4401) {
-        // Session cookie may have expired: re-check on next action.
-        me = null;
-      }
-    });
-  }
-
-  function handleText(data) {
-    let msg;
-    try {
-      msg = JSON.parse(data);
-    } catch {
-      return;
-    }
-    switch (msg.t) {
-      case "status": {
-        const text = capitalize(String(msg.message ?? ""));
-        setStatus("pending", text === "Starting" ? "Starting session…" : text);
-        if (!live) showOverlay(text === "Starting" ? "Starting session…" : text, "", { spinner: true });
-        break;
-      }
-      case "ready": {
-        if (msg.codec !== "h264") {
-          // Connectors before the H.264 stream send JPEG tiles this viewer can't draw.
-          lastError = "The doremote app on this computer is out of date. It checks for updates hourly; choose Check for updates in its menu to update now.";
-          setStatus("error", "Error");
-          showOverlay("Update needed", lastError, { actions: true });
-          ws?.close(1000, "connector out of date");
-          break;
-        }
-        const w = Number(msg.width);
-        const hgt = Number(msg.height);
-        if (w > 0 && hgt > 0) {
-          if (canvas.width !== w || canvas.height !== hgt) {
-            canvas.width = w;
-            canvas.height = hgt;
-          }
-          resEl.textContent = `${w} × ${hgt}`;
-        }
-        setStatus("pending", "Waiting for first frame…");
-        if (!live) showOverlay("Waiting for first frame…", "", { spinner: true });
-        break;
-      }
-      case "error":
-        lastError = String(msg.message ?? "Unknown error");
-        setStatus("error", "Error");
-        showOverlay("Session failed", lastError, { actions: true });
-        break;
-      case "pong":
-        break;
-    }
-  }
-
-  /**
-   * Decodes the H.264 stream with WebCodecs and draws each picture as soon as it is decoded.
-   * Frame message (little-endian): u8 kind (1 = H.264), u8 flags (bit 0 keyframe), u16 width,
-   * u16 height, then one Annex B access unit. Every frame is acknowledged exactly once, in
-   * order, when it was drawn or dropped: the connector only sends a few frames ahead of acks
-   * and paces its bitrate by how quickly they come back.
-   */
-  function createVideoSink() {
-    let decoder = null;
-    let codec = "";
-    let width = 0;
-    let height = 0;
-    let needKey = true;
-    let pending = 0; // chunks handed to the decoder whose picture hasn't come out yet
-    let timestamp = 0;
-    let stallTimer = 0;
-
-    function ack(n = 1) {
-      for (let i = 0; i < n; i++) if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"t":"ack"}');
-    }
-
-    function drop() {
-      clearTimeout(stallTimer);
-      if (decoder && decoder.state !== "closed") decoder.close();
-      decoder = null;
-      codec = "";
-      ack(pending);
-      pending = 0;
-    }
-
-    /** Throws the decoder away and asks the connector for a fresh keyframe. */
-    function recover(reason) {
-      console.warn("video decoder reset:", reason);
-      drop();
-      needKey = true;
-      send({ t: "keyframe" });
-    }
-
-    function draw(frame) {
-      pending = Math.max(0, pending - 1);
-      clearTimeout(stallTimer);
-      if (pending > 0) stallTimer = setTimeout(() => recover("decoder stalled"), 2000);
-      try {
-        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-          canvas.width = frame.displayWidth;
-          canvas.height = frame.displayHeight;
-          resEl.textContent = `${frame.displayWidth} × ${frame.displayHeight}`;
-        }
-        ctx.drawImage(frame, 0, 0);
-      } finally {
-        frame.close();
-      }
-      frames++;
-      ack();
-      if (!live && ws) {
-        live = true;
-        overlay.hidden = true;
-        setStatus("live", "Live");
-        canvas.focus({ preventScroll: true });
-      }
-    }
-
-    function decoderError(err) {
-      if (err.name === "NotSupportedError") unsupported(`${codec}: ${err.message}`);
-      else recover(err.message);
-    }
-
-    /** The browser can't decode this stream at all: retrying would only loop. */
-    function unsupported(detail) {
-      drop();
-      lastError = `This browser can't decode the stream (H.264 ${detail}).`;
-      setStatus("error", "Error");
-      showOverlay("Session failed", lastError, { actions: true });
-      ws?.close(1000, "unsupported codec");
-    }
-
-    function push(buf) {
-      const view = new DataView(buf);
-      if (buf.byteLength < 6 || view.getUint8(0) !== 1) {
-        ack();
-        return;
-      }
-      const key = (view.getUint8(1) & 1) !== 0;
-      const w = view.getUint16(2, true);
-      const hgt = view.getUint16(4, true);
-      const data = new Uint8Array(buf, 6);
-      if (needKey && !key) {
-        ack(); // undecodable without the keyframe that was lost; one is on its way
-        return;
-      }
-      if (key) {
-        const next = h264Codec(data);
-        if (next && (!decoder || next !== codec || w !== width || hgt !== height)) {
-          try {
-            decoder ??= new VideoDecoder({ output: draw, error: decoderError });
-            decoder.configure({ codec: next, codedWidth: w, codedHeight: hgt, optimizeForLatency: true });
-          } catch (err) {
-            ack();
-            unsupported(`${next}: ${err.message}`);
-            return;
-          }
-          codec = next;
-          width = w;
-          height = hgt;
-        }
-        if (!decoder) {
-          ack();
-          recover("keyframe without SPS");
-          return;
-        }
-        needKey = false;
-      }
-      if (!decoder) {
-        ack();
-        return;
-      }
-      try {
-        decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data }));
-      } catch (err) {
-        ack();
-        recover(err.message);
-        return;
-      }
-      timestamp += 16_667;
-      pending++;
-      if (pending === 1) {
-        clearTimeout(stallTimer);
-        stallTimer = setTimeout(() => recover("decoder stalled"), 2000);
-      }
-    }
-
-    return {
-      push,
-      /** Forgets all state, without acks: the socket the frames came from is gone or new. */
-      reset() {
-        pending = 0;
-        drop();
-        needKey = true;
-        timestamp = 0;
-      },
-    };
-  }
-
-  function handleFrame(socket, buf) {
-    bytes += buf.byteLength;
-    if (ws !== socket) return;
-    if (typeof VideoDecoder === "undefined") {
-      if (!lastError) {
-        lastError = "This browser can't decode the stream: it needs WebCodecs (Chrome/Edge 94+, Safari 16.4+, Firefox 130+).";
-        setStatus("error", "Error");
-        showOverlay("Unsupported browser", lastError, { actions: true });
-      }
-      return;
-    }
-    video.push(buf);
-  }
-
-  const statsTimer = setInterval(() => {
-    if (live) {
-      const mbps = (bytes * 8) / 1e6;
-      fpsEl.textContent = `${frames} fps · ${mbps.toFixed(1)} Mbps`;
-    }
-    frames = 0;
-    bytes = 0;
-  }, 1000);
-
-  // ---- input mapping -----------------------------------------------------
-
-  /** Maps client coordinates to display pixels, accounting for object-fit: contain letterboxing. */
-  function toDisplay(clientX, clientY) {
-    const w = canvas.width;
-    const hgt = canvas.height;
-    const rect = canvas.getBoundingClientRect();
-    if (!w || !hgt || !rect.width || !rect.height) return null;
-    const scale = Math.min(rect.width / w, rect.height / hgt);
-    const left = rect.left + (rect.width - w * scale) / 2;
-    const top = rect.top + (rect.height - hgt * scale) / 2;
-    const rx = Math.floor((clientX - left) / scale);
-    const ry = Math.floor((clientY - top) / scale);
-    return {
-      x: Math.min(w - 1, Math.max(0, rx)),
-      y: Math.min(hgt - 1, Math.max(0, ry)),
-      inside: rx >= 0 && ry >= 0 && rx < w && ry < hgt,
-    };
-  }
-
-  let pendingMove = null;
-  let lastMove = null;
-  let wheelDx = 0;
-  let wheelDy = 0;
-  let rafId = 0;
-  const pressed = new Set();
-
-  function schedule() {
-    if (!rafId) rafId = requestAnimationFrame(flush);
-  }
-
-  function flushMove() {
-    if (!pendingMove) return;
-    const p = pendingMove;
-    pendingMove = null;
-    if (lastMove && lastMove.x === p.x && lastMove.y === p.y) return;
-    lastMove = p;
-    send({ t: "move", x: p.x, y: p.y });
-  }
-
-  function flush() {
-    rafId = 0;
-    if (!live) {
-      pendingMove = null;
-      wheelDx = wheelDy = 0;
-      return;
-    }
-    flushMove();
-    if (wheelDx || wheelDy) {
-      send({ t: "wheel", dx: Math.round(wheelDx * 100) / 100, dy: Math.round(wheelDy * 100) / 100 });
-      wheelDx = wheelDy = 0;
-    }
-  }
-
-  canvas.addEventListener(
-    "pointermove",
-    (e) => {
-      const p = toDisplay(e.clientX, e.clientY);
-      if (!p || (!p.inside && pressed.size === 0)) return;
-      pendingMove = { x: p.x, y: p.y };
-      schedule();
-    },
-    { signal },
-  );
-
-  canvas.addEventListener(
-    "pointerdown",
-    (e) => {
-      e.preventDefault();
-      canvas.focus({ preventScroll: true });
-      if (!live || e.button < 0 || e.button > 2) return;
-      const p = toDisplay(e.clientX, e.clientY);
-      if (!p || !p.inside) return;
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // Pointer already released.
-      }
-      pendingMove = { x: p.x, y: p.y };
-      flushMove();
-      pressed.add(e.button);
-      send({ t: "button", b: e.button, down: true, x: p.x, y: p.y });
-    },
-    { signal },
-  );
-
-  const pointerUp = (e) => {
-    if (!pressed.has(e.button)) return;
-    e.preventDefault();
-    pressed.delete(e.button);
-    const p = toDisplay(e.clientX, e.clientY) ?? lastMove ?? { x: 0, y: 0 };
-    pendingMove = { x: p.x, y: p.y };
-    flushMove();
-    send({ t: "button", b: e.button, down: false, x: p.x, y: p.y });
-  };
-  canvas.addEventListener("pointerup", pointerUp, { signal });
-  canvas.addEventListener(
-    "pointercancel",
-    () => {
-      for (const b of pressed) {
-        const p = lastMove ?? { x: 0, y: 0 };
-        send({ t: "button", b, down: false, x: p.x, y: p.y });
-      }
-      pressed.clear();
-    },
-    { signal },
-  );
-
-  canvas.addEventListener(
-    "wheel",
-    (e) => {
-      e.preventDefault();
-      if (!live) return;
-      const p = toDisplay(e.clientX, e.clientY);
-      if (p && p.inside) {
-        pendingMove = { x: p.x, y: p.y };
-      }
-      const unit = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? canvas.clientHeight || 800 : 1;
-      wheelDx += e.deltaX * unit;
-      wheelDy += e.deltaY * unit;
-      schedule();
-    },
-    { passive: false, signal },
-  );
-
-  // Suppress browser defaults (context menu, middle-click autoscroll, drag/select).
-  stage.addEventListener("contextmenu", (e) => e.preventDefault(), { signal });
-  canvas.addEventListener("mousedown", (e) => e.preventDefault(), { signal });
-  canvas.addEventListener("auxclick", (e) => e.preventDefault(), { signal });
-  canvas.addEventListener("dragstart", (e) => e.preventDefault(), { signal });
-
-  const onKey = (down) => (e) => {
-    if (!live || !e.code) return;
-    // Keep toolbar buttons keyboard-accessible when they are focused.
-    if (e.target instanceof HTMLElement && e.target.closest(".toolbar")) return;
-    e.preventDefault();
-    e.stopPropagation();
-    send({ t: "key", code: e.code, down });
-  };
-  window.addEventListener("keydown", onKey(true), { capture: true, signal });
-  window.addEventListener("keyup", onKey(false), { capture: true, signal });
-
-  function releaseAll() {
-    pressed.clear();
-    send({ t: "release" });
-  }
-  window.addEventListener("blur", releaseAll, { signal });
-  document.addEventListener(
-    "visibilitychange",
-    () => {
-      if (document.visibilityState === "hidden") releaseAll();
-    },
-    { signal },
-  );
-
-  // ---- toolbar -----------------------------------------------------------
-
-  async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-        return;
-      }
-      await root.requestFullscreen({ navigationUI: "hide" });
-      try {
-        await navigator.keyboard?.lock?.();
-      } catch {
-        // Keyboard Lock unsupported or denied; fullscreen still works.
-      }
-      canvas.focus({ preventScroll: true });
-    } catch (err) {
-      console.warn("fullscreen failed", err);
-    }
-  }
-
-  document.addEventListener(
-    "fullscreenchange",
-    () => {
-      const active = document.fullscreenElement === root;
-      fullscreenBtn.textContent = active ? "Exit fullscreen" : "Fullscreen";
-      if (!active) navigator.keyboard?.unlock?.();
-    },
-    { signal },
-  );
-
-  fullscreenBtn.addEventListener("click", toggleFullscreen, { signal });
-  disconnectBtn.addEventListener("click", () => (location.hash = "#/"), { signal });
-  reconnectBtn.addEventListener(
-    "click",
-    () => {
-      if (!me) return route();
-      connect();
-    },
-    { signal },
-  );
-
-  connect();
-
-  cleanupView = () => {
-    controller.abort();
-    clearInterval(statsTimer);
-    if (rafId) cancelAnimationFrame(rafId);
-    video.reset();
-    const socket = ws;
-    ws = null;
-    if (socket && socket.readyState <= WebSocket.OPEN) {
-      if (socket.readyState === WebSocket.OPEN) socket.send('{"t":"release"}');
-      socket.close(1000, "viewer closed");
-    }
-    navigator.keyboard?.unlock?.();
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    document.title = "doremote";
-  };
 }

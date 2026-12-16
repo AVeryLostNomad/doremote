@@ -21,31 +21,39 @@ export function htmlResponse(title: string, bodyHtml: string, status = 200): Res
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<title>${escapeHtml(title)} · doremote</title>
+<meta name="color-scheme" content="light dark">
+<title>${escapeHtml(title)} | doremote</title>
 <style>
-  :root { color-scheme: dark; }
+  /* Same tokens as the portal (public/style.css); this page is served without it. */
+  :root { color-scheme: light dark; --bg: #fafafa; --surface: #fff; --surface-2: #f3f4f6; --border: #e2e5ea;
+    --text: #0f172a; --muted: #566072; --link: #1d4ed8; --primary: #2563eb; --primary-hover: #1d4ed8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b0e14; --surface: #141a25; --surface-2: #10141d; --border: #242c3c; --text: #e6e9ef;
+      --muted: #8f98ab; --link: #8fb0ff; --primary: #3b6cf6; --primary-hover: #4d7bff; }
+  }
   * { box-sizing: border-box; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    background: radial-gradient(ellipse at top, #182033 0%, #0b0e14 60%); color: #e6e9ef; }
-  .card { width: 100%; max-width: 440px; background: #131823; border: 1px solid #262e3f; border-radius: 16px;
-    padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
-  .brand { font-weight: 700; letter-spacing: .02em; color: #7aa2ff; margin-bottom: 16px; }
-  h1 { font-size: 20px; margin: 0 0 16px; }
-  p { margin: 0 0 14px; color: #c3c9d6; }
-  .muted { color: #8a93a6; font-size: 13px; }
-  .machine { display: flex; gap: 12px; align-items: center; padding: 14px; border-radius: 12px;
-    background: #0e121b; border: 1px solid #222a3a; margin-bottom: 16px; }
-  .machine .os { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #1f2a44; color: #9fb7ff; }
+    font: 15px/1.5 system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
+    background: var(--bg); color: var(--text); }
+  .card { width: 100%; max-width: 440px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 24px; }
+  .brand { font-weight: 700; font-size: 17px; margin-bottom: 16px; }
+  h1 { font-size: 20px; line-height: 1.3; margin: 0 0 16px; }
+  p { margin: 0 0 14px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .machine { display: flex; gap: 12px; align-items: baseline; padding: 12px; border-radius: 6px;
+    background: var(--surface-2); border: 1px solid var(--border); margin-bottom: 16px; }
+  .machine .os { font-size: 13px; color: var(--muted); white-space: nowrap; }
   .machine .name { font-weight: 600; word-break: break-all; }
   .user { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; }
   .user img { width: 20px; height: 20px; border-radius: 50%; }
   .actions { display: flex; gap: 12px; align-items: center; margin-top: 20px; }
-  button, .button { appearance: none; border: 0; border-radius: 10px; padding: 10px 18px; font: inherit; font-weight: 600;
-    background: #3b6cf6; color: #fff; cursor: pointer; text-decoration: none; display: inline-block; }
-  button:hover, .button:hover { background: #4d7bff; }
-  a { color: #9fb7ff; }
+  button, .button { appearance: none; border: 1px solid var(--primary); border-radius: 6px; min-height: 36px;
+    padding: 6px 14px; font: inherit; font-weight: 550; background: var(--primary); color: #fff; cursor: pointer;
+    text-decoration: none; display: inline-flex; align-items: center; }
+  button:hover, .button:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  a { color: var(--link); }
 </style>
 </head>
 <body><main class="card">${bodyHtml}</main></body>
@@ -105,7 +113,7 @@ function approvePage(params: ConnectParams, session: SessionClaims): Response {
     : "";
   const body = `<div class="brand">doremote</div>
 <h1>Connect this computer?</h1>
-<div class="machine"><span class="os">${escapeHtml(OS_LABELS[params.os])}</span><span class="name">${escapeHtml(params.name)}</span></div>
+<div class="machine"><span class="name">${escapeHtml(params.name)}</span><span class="os">${escapeHtml(OS_LABELS[params.os])}</span></div>
 <p>Signed in as <span class="user">${avatar}<b>${escapeHtml(session.login)}</b></span>.
 Approving lets the doremote connector on <b>${escapeHtml(params.name)}</b> share its screen and accept mouse and keyboard input from your account.</p>
 <p class="muted">Only continue if you just started the connector yourself. It will receive its access token on 127.0.0.1:${escapeHtml(String(params.port))}.</p>

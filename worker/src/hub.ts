@@ -1,5 +1,21 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  AgentStop,
+  DEFAULT_MODEL,
+  MODELS,
+  checkOpenRouterKey,
+  cleanPrompt,
+  isModel,
+  runAgent,
+  trimEntries,
+  visibleEntries,
+  zdrProviders,
+  type Entry,
+  type Shot,
+  type ZdrList,
+} from "./agent";
 import type { Env } from "./index";
+import { seal, sealingConfigured, unseal, type Sealed } from "./secrets";
 
 export type MachineOS = "darwin" | "windows";
 
@@ -39,10 +55,44 @@ interface Attachment {
   role: SocketRole;
   mid: string;
   sid?: string;
+  /** Stream sockets: what the connector's `ready` message said it supports. */
+  caps?: string[];
+}
+
+/** Stored under ACCOUNT_KEY: the user's Computer Use settings. */
+interface AccountRecord {
+  /** GitHub user id the key is sealed for. */
+  uid?: string;
+  openrouter?: { sealed: Sealed; last4: string; limited: boolean; savedAt: number };
+  model?: string;
+}
+
+export interface AccountView {
+  /** False when this deployment has no KEY_ENCRYPTION_KEY, so keys cannot be stored. */
+  available: boolean;
+  openrouter: { last4: string; limited: boolean; savedAt: number } | null;
+  model: string;
+  models: ReadonlyArray<{ id: string; label: string }>;
+}
+
+interface PendingShot {
+  resolve(shot: Shot): void;
+  reject(err: Error): void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 const OPEN = 1;
 const MACHINE_PREFIX = "machine:";
+const AGENT_PREFIX = "agent:";
+const ZDR_PREFIX = "zdr:";
+const ACCOUNT_KEY = "account";
+/** Binary stream message kinds (first byte). */
+const KIND_VIDEO = 1;
+const KIND_SCREENSHOT = 2;
+const SCREENSHOT_HEADER = 14;
+const SCREENSHOT_TIMEOUT_MS = 15_000;
+/** Connector capabilities Computer Use needs. */
+const AGENT_CAPS = ["shot", "type"];
 const encoder = new TextEncoder();
 
 export function hubFor(ns: DurableObjectNamespace<Hub>, userId: string): DurableObjectStub<Hub> {
@@ -103,6 +153,13 @@ function rejectSocket(server: WebSocket, code: number, reason: string): void {
  * connector control/stream sockets and browser viewer sockets using hibernatable WebSockets.
  */
 export class Hub extends DurableObject<Env> {
+  // Computer Use state lives in memory only: a run does not survive the object being evicted
+  // (its conversation does, in storage), and screenshots are never written anywhere.
+  private runs = new Map<string, { sid: string; controller: AbortController }>();
+  private images = new Map<string, Map<number, string>>();
+  private shots = new Map<number, PendingShot>();
+  private shotSeq = 0;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
@@ -146,9 +203,60 @@ export class Hub extends DurableObject<Env> {
   /** Deletes the machine (revoking its connector token) and closes all of its sockets. */
   async deleteMachine(mid: string): Promise<boolean> {
     const existed = await this.ctx.storage.delete(MACHINE_PREFIX + mid);
+    this.stopRun(mid, "The machine was removed.");
+    this.images.delete(mid);
+    await this.ctx.storage.delete(AGENT_PREFIX + mid);
     for (const ws of this.sockets(`m:${mid}`, "connector")) closeSocket(ws, 4401, "machine removed");
     this.endMachineSessions(mid, 4404, "machine removed");
     return existed;
+  }
+
+  async getAccount(): Promise<AccountView> {
+    return this.accountView((await this.ctx.storage.get<AccountRecord>(ACCOUNT_KEY)) ?? {});
+  }
+
+  /** Checks `key` with OpenRouter, then stores it encrypted for `userId`. */
+  async setOpenRouterKey(userId: string, key: string): Promise<AccountView | { error: string }> {
+    const secret = this.env.KEY_ENCRYPTION_KEY;
+    if (!sealingConfigured(secret)) return { error: "This server is not set up to store keys." };
+    const check = await checkOpenRouterKey(key);
+    if (!check.ok) return { error: check.message };
+    const record = (await this.ctx.storage.get<AccountRecord>(ACCOUNT_KEY)) ?? {};
+    record.uid = userId;
+    record.openrouter = {
+      sealed: await seal(secret, `openrouter:${userId}`, key),
+      last4: key.slice(-4),
+      limited: check.limited,
+      savedAt: Date.now(),
+    };
+    await this.ctx.storage.put(ACCOUNT_KEY, record);
+    return this.accountView(record);
+  }
+
+  async deleteOpenRouterKey(): Promise<AccountView> {
+    const record = (await this.ctx.storage.get<AccountRecord>(ACCOUNT_KEY)) ?? {};
+    delete record.openrouter;
+    await this.ctx.storage.put(ACCOUNT_KEY, record);
+    for (const mid of [...this.runs.keys()]) this.stopRun(mid, "The OpenRouter key was removed.");
+    return this.accountView(record);
+  }
+
+  /** `model` must already be validated by the caller. */
+  async setModel(model: string): Promise<AccountView> {
+    const record = (await this.ctx.storage.get<AccountRecord>(ACCOUNT_KEY)) ?? {};
+    record.model = model;
+    await this.ctx.storage.put(ACCOUNT_KEY, record);
+    return this.accountView(record);
+  }
+
+  private accountView(record: AccountRecord): AccountView {
+    const key = record.openrouter;
+    return {
+      available: sealingConfigured(this.env.KEY_ENCRYPTION_KEY),
+      openrouter: key ? { last4: key.last4, limited: key.limited, savedAt: key.savedAt } : null,
+      model: isModel(record.model) ? record.model : DEFAULT_MODEL,
+      models: MODELS,
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -246,11 +354,28 @@ export class Hub extends DurableObject<Env> {
     if (!att) return;
     switch (att.role) {
       case "viewer": {
+        if (typeof message === "string") {
+          if (message.startsWith('{"t":"agent.')) {
+            await this.handleAgentMessage(ws, att, message);
+            return;
+          }
+          // The person took the keyboard or mouse: the agent must not keep acting alongside.
+          if (this.runs.size > 0 && (message.startsWith('{"t":"key"') || message.startsWith('{"t":"button"'))) {
+            this.stopRun(att.mid, "Stopped because you took control.");
+          }
+        }
         const stream = this.sockets(`s:${att.sid}`, "stream")[0];
         if (stream) sendTo(stream, message);
         return;
       }
       case "stream": {
+        if (typeof message === "string") {
+          // Short text messages are control messages worth a look; clipboard texts pass through.
+          if (message.length <= 2048 && this.handleStreamText(ws, att, message)) return;
+        } else if (message.byteLength > 0 && new Uint8Array(message, 0, 1)[0] !== KIND_VIDEO) {
+          this.handleStreamBinary(message);
+          return;
+        }
         const viewer = this.sockets(`s:${att.sid}`, "viewer")[0];
         if (viewer) sendTo(viewer, message);
         return;
@@ -298,9 +423,210 @@ export class Hub extends DurableObject<Env> {
     await this.ctx.storage.put(MACHINE_PREFIX + mid, machine);
   }
 
+  // -------------------------------------------------------------------------
+  // Computer Use
+  // -------------------------------------------------------------------------
+
+  /** Returns true when the message was for the hub and must not reach the viewer. */
+  private handleStreamText(ws: WebSocket, att: Attachment, raw: string): boolean {
+    let msg: { t?: unknown; caps?: unknown; id?: unknown; message?: unknown };
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return false;
+    }
+    if (typeof msg !== "object" || msg === null) return false;
+    if (msg.t === "ready") {
+      const caps = Array.isArray(msg.caps) ? msg.caps.filter((c): c is string => typeof c === "string").slice(0, 16) : [];
+      ws.serializeAttachment({ ...att, caps } satisfies Attachment);
+      return false;
+    }
+    if (msg.t === "shot.error" && typeof msg.id === "number") {
+      const pending = this.shots.get(msg.id);
+      if (pending) {
+        this.shots.delete(msg.id);
+        clearTimeout(pending.timer);
+        pending.reject(new Error(`The computer couldn't take a screenshot: ${String(msg.message ?? "unknown error")}`));
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private handleStreamBinary(message: ArrayBuffer): void {
+    if (message.byteLength <= SCREENSHOT_HEADER) return;
+    const view = new DataView(message);
+    if (view.getUint8(0) !== KIND_SCREENSHOT) return;
+    const id = view.getUint32(10, true);
+    const pending = this.shots.get(id);
+    if (!pending) return;
+    this.shots.delete(id);
+    clearTimeout(pending.timer);
+    pending.resolve({
+      jpeg: new Uint8Array(message, SCREENSHOT_HEADER),
+      width: view.getUint16(2, true),
+      height: view.getUint16(4, true),
+      displayWidth: view.getUint16(6, true),
+      displayHeight: view.getUint16(8, true),
+    });
+  }
+
+  private requestShot(sid: string): Promise<Shot> {
+    const stream = this.sockets(`s:${sid}`, "stream")[0];
+    if (!stream) return Promise.reject(new AgentStop("The session ended."));
+    const id = (this.shotSeq = (this.shotSeq + 1) >>> 0 || 1);
+    return new Promise<Shot>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.shots.delete(id);
+        reject(new Error("The computer didn't send a screenshot in time."));
+      }, SCREENSHOT_TIMEOUT_MS);
+      this.shots.set(id, { resolve, reject, timer });
+      sendTo(stream, JSON.stringify({ t: "shot", id }));
+    });
+  }
+
+  private stopRun(mid: string, reason: string): void {
+    this.runs.get(mid)?.controller.abort(new AgentStop(reason));
+  }
+
+  private emitAgent(sid: string, message: Record<string, unknown>): void {
+    const text = JSON.stringify(message);
+    for (const viewer of this.sockets(`s:${sid}`, "viewer")) sendTo(viewer, text);
+  }
+
+  private async agentState(att: Attachment): Promise<Record<string, unknown>> {
+    const account = await this.getAccount();
+    const stream = this.sockets(`s:${att.sid}`, "stream")[0];
+    const caps = (stream && attachment(stream)?.caps) || [];
+    const entries = (await this.ctx.storage.get<Entry[]>(AGENT_PREFIX + att.mid)) ?? [];
+    return {
+      t: "agent.state",
+      available: account.available,
+      configured: account.openrouter !== null,
+      supported: AGENT_CAPS.every((cap) => caps.includes(cap)),
+      model: account.model,
+      models: account.models,
+      running: this.runs.has(att.mid),
+      entries: visibleEntries(entries),
+    };
+  }
+
+  private async handleAgentMessage(ws: WebSocket, att: Attachment, raw: string): Promise<void> {
+    if (!att.sid) return;
+    let msg: { t?: unknown; text?: unknown; model?: unknown };
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    switch (msg.t) {
+      case "agent.hello":
+        sendTo(ws, JSON.stringify(await this.agentState(att)));
+        return;
+      case "agent.stop":
+        this.stopRun(att.mid, "Stopped.");
+        return;
+      case "agent.reset":
+        this.stopRun(att.mid, "Stopped.");
+        this.images.delete(att.mid);
+        await this.ctx.storage.delete(AGENT_PREFIX + att.mid);
+        sendTo(ws, JSON.stringify(await this.agentState(att)));
+        return;
+      case "agent.model":
+        if (isModel(msg.model)) await this.setModel(msg.model);
+        sendTo(ws, JSON.stringify(await this.agentState(att)));
+        return;
+      case "agent.prompt": {
+        const text = cleanPrompt(msg.text);
+        if (text) await this.startRun(att.mid, att.sid, text);
+        return;
+      }
+    }
+  }
+
+  private async startRun(mid: string, sid: string, text: string): Promise<void> {
+    const fail = (message: string) =>
+      this.emitAgent(sid, { t: "agent.entry", entry: { k: "error", text: message, at: Date.now() } satisfies Entry });
+    if (this.runs.has(mid)) return fail("Still working on the previous request. Stop it first.");
+
+    // Claim the machine before the first await so two prompts cannot both start.
+    const controller = new AbortController();
+    this.runs.set(mid, { sid, controller });
+    let started = false;
+    try {
+      const secret = this.env.KEY_ENCRYPTION_KEY;
+      const record = (await this.ctx.storage.get<AccountRecord>(ACCOUNT_KEY)) ?? {};
+      const machine = await this.getMachine(mid);
+      const stream = this.sockets(`s:${sid}`, "stream")[0];
+      const caps = (stream && attachment(stream)?.caps) || [];
+      if (!machine || !stream) return fail("The session ended.");
+      if (!AGENT_CAPS.every((cap) => caps.includes(cap))) {
+        return fail("The doremote app on this computer is too old for Computer Use. It updates itself within the hour.");
+      }
+      if (!sealingConfigured(secret) || !record.openrouter || !record.uid) {
+        return fail("Add an OpenRouter key on the Account page first.");
+      }
+      const apiKey = await unseal(secret, `openrouter:${record.uid}`, record.openrouter.sealed);
+      if (!apiKey) return fail("The saved OpenRouter key can no longer be read. Save it again on the Account page.");
+
+      const model = isModel(record.model) ? record.model : DEFAULT_MODEL;
+      const entries = trimEntries((await this.ctx.storage.get<Entry[]>(AGENT_PREFIX + mid)) ?? []);
+      const prompt: Entry = { k: "user", text, at: Date.now() };
+      entries.push(prompt);
+      await this.ctx.storage.put(AGENT_PREFIX + mid, entries);
+      this.emitAgent(sid, { t: "agent.entry", entry: prompt });
+      this.emitAgent(sid, { t: "agent.status", running: true, text: "Starting" });
+
+      let zdr: ZdrList;
+      try {
+        zdr = await zdrProviders(model, await this.ctx.storage.get<ZdrList>(ZDR_PREFIX + model));
+        await this.ctx.storage.put(ZDR_PREFIX + model, zdr);
+      } catch (err) {
+        this.emitAgent(sid, { t: "agent.status", running: false, text: "" });
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+
+      let images = this.images.get(mid);
+      if (!images) this.images.set(mid, (images = new Map()));
+      const run = runAgent({
+        apiKey,
+        model,
+        zdr,
+        os: machine.os,
+        machineName: machine.name || "this computer",
+        entries,
+        images,
+        signal: controller.signal,
+        host: {
+          input: (message) => {
+            const target = this.sockets(`s:${sid}`, "stream")[0];
+            if (!target) throw new AgentStop("The session ended.");
+            sendTo(target, JSON.stringify(message));
+          },
+          screenshot: () => this.requestShot(sid),
+          emit: (message) => this.emitAgent(sid, message),
+          save: (all) => this.ctx.storage.put(AGENT_PREFIX + mid, all),
+        },
+      }).finally(() => {
+        if (this.runs.get(mid)?.controller === controller) this.runs.delete(mid);
+      });
+      // The run outlives this message handler; keep the object in memory until it settles.
+      this.ctx.waitUntil(run);
+      started = true;
+    } catch (err) {
+      console.error("starting an agent run failed", err);
+      fail("Couldn't start. Try again.");
+    } finally {
+      if (!started && this.runs.get(mid)?.controller === controller) this.runs.delete(mid);
+    }
+  }
+
   private async socketGone(ws: WebSocket, code: number, reason: string): Promise<void> {
     const att = attachment(ws);
     if (!att) return;
+    if (att.role !== "connector" && this.runs.get(att.mid)?.sid === att.sid) {
+      this.stopRun(att.mid, "The session ended.");
+    }
     switch (att.role) {
       case "connector": {
         // A replaced connector must not tear down sessions owned by its successor.
@@ -358,6 +684,7 @@ export class Hub extends DurableObject<Env> {
 
   /** Closes every viewer (with `code`/`reason`) and every stream of a machine. */
   private endMachineSessions(mid: string, code: number, reason: string): void {
+    this.stopRun(mid, "The session ended.");
     for (const viewer of this.sockets(`m:${mid}`, "viewer")) closeSocket(viewer, code, reason);
     for (const stream of this.sockets("stream", "stream")) {
       if (attachment(stream)?.mid === mid) closeSocket(stream, 1001, reason);

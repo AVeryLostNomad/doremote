@@ -7,6 +7,7 @@ import {
   readSession,
   type SessionClaims,
 } from "./auth";
+import { isModel } from "./agent";
 import { handleConnect } from "./connect";
 import {
   Hub,
@@ -28,11 +29,15 @@ export interface Env {
   SESSION_SECRET: string;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
+  /** Encrypts stored OpenRouter keys. Without it Computer Use is unavailable. */
+  KEY_ENCRYPTION_KEY?: string;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MACHINE_PATH_RE = /^\/api\/machines\/([^/]+)$/;
 const VIEW_PATH_RE = /^\/api\/machines\/([^/]+)\/view$/;
+/** OpenRouter keys are "sk-or-…"; the bounds only keep junk out of storage. */
+const OPENROUTER_KEY_RE = /^sk-or-[A-Za-z0-9_-]{16,256}$/;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -139,6 +144,30 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     if (method !== "GET") return jsonError(405, "method not allowed");
     if (!session) return jsonError(401, "unauthorized");
     return json(await hubFor(env.HUB, session.sub).listMachines());
+  }
+
+  if (path === "/api/account" || path === "/api/account/openrouter") {
+    if (!session) return jsonError(401, "unauthorized");
+    const hub = hubFor(env.HUB, session.sub);
+    if (path === "/api/account" && method === "GET") return json(await hub.getAccount());
+    if (path === "/api/account/openrouter" && method === "DELETE") return json(await hub.deleteOpenRouterKey());
+    if (method !== (path === "/api/account" ? "PATCH" : "PUT")) return jsonError(405, "method not allowed");
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonError(400, "invalid JSON");
+    }
+    if (!isRecord(body)) return jsonError(400, "body must be a JSON object");
+    if (path === "/api/account") {
+      if (!isModel(body.model)) return jsonError(400, "unknown model");
+      return json(await hub.setModel(body.model));
+    }
+    const key = typeof body.key === "string" ? body.key.trim() : "";
+    if (!OPENROUTER_KEY_RE.test(key)) return jsonError(400, "That doesn't look like an OpenRouter key (it starts with sk-or-).");
+    const saved = await hub.setOpenRouterKey(session.sub, key);
+    return "error" in saved ? jsonError(400, saved.error) : json(saved);
   }
 
   const machineMatch = MACHINE_PATH_RE.exec(path);
