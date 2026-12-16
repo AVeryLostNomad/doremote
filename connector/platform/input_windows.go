@@ -31,6 +31,7 @@ const (
 
 	keyeventfExtendedKey = 0x0001
 	keyeventfKeyUp       = 0x0002
+	keyeventfUnicode     = 0x0004
 	keyeventfScanCode    = 0x0008
 
 	smXVirtualScreen  = 76
@@ -156,6 +157,18 @@ func (a *wheelAccumulator) inputs(dx, dy float64) []input {
 		}
 	}
 	return out
+}
+
+// unicodeInput types one UTF-16 code unit (VK_PACKET), whatever the keyboard layout.
+func unicodeInput(unit uint16, down bool) input {
+	in := input{Type: inputKeyboard}
+	ki := in.ki()
+	ki.Scan = unit
+	ki.Flags = keyeventfUnicode
+	if !down {
+		ki.Flags |= keyeventfKeyUp
+	}
+	return in
 }
 
 func keyInput(k scanKey, down bool) input {

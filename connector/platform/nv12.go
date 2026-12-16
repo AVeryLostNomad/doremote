@@ -100,3 +100,41 @@ func (b nv12Band) convert() {
 		}
 	}
 }
+
+// BT.709 limited-range YCbCr→RGB coefficients in 16-bit fixed point (inverse of nv12Coef).
+var nv12InvCoef = func() (c struct{ y, rv, gu, gv, bu int32 }) {
+	const kr, kb = 0.2126, 0.0722
+	const kg = 1 - kr - kb
+	const ys, cs = 255.0 / 219 * 65536, 255.0 / 224 * 65536
+	fix := func(f float64) int32 { return int32(math.Round(f)) }
+	c.y = fix(ys)
+	c.rv = fix(2 * (1 - kr) * cs)
+	c.bu = fix(2 * (1 - kb) * cs)
+	c.gu = fix(2 * kb * (1 - kb) / kg * cs)
+	c.gv = fix(2 * kr * (1 - kr) / kg * cs)
+	return c
+}()
+
+// nv12ToBGRA converts a w×h NV12 picture (BT.709, limited range; Y plane srcY with yStride
+// bytes per row, interleaved CbCr plane srcUV with uvStride) into opaque BGRA dst (dstStride
+// bytes per row). Odd sizes are allowed: the last chroma sample covers the extra column/row.
+func nv12ToBGRA(dst []byte, dstStride int, srcY []byte, yStride int, srcUV []byte, uvStride, w, h int) {
+	k := nv12InvCoef
+	clamp := func(v int32) uint8 { return uint8(min(max(v>>16, 0), 255)) }
+	inParallel(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			ys := srcY[y*yStride:][:w]
+			uv := srcUV[y/2*uvStride:][:(w+1)/2*2]
+			d := dst[y*dstStride:][:4*w]
+			for x, yv := range ys {
+				l := (int32(yv)-16)*k.y + 1<<15
+				u, v := int32(uv[x&^1])-128, int32(uv[x|1])-128
+				p := d[4*x : 4*x+4 : 4*x+4]
+				p[0] = clamp(l + k.bu*u)
+				p[1] = clamp(l - k.gu*u - k.gv*v)
+				p[2] = clamp(l + k.rv*v)
+				p[3] = 0xff
+			}
+		}
+	})
+}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"log"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,11 @@ const (
 	// session stops switching other screens off instead of reconfiguring them in a loop.
 	maxLayoutRestores   = 3
 	layoutRestoreWindow = time.Minute
+	// shotTimeout bounds how long Screenshot waits for a first picture (fresh duplication,
+	// display briefly unusable).
+	shotTimeout = 3 * time.Second
+	// typeBatch is how many key events TypeText injects per SendInput call.
+	typeBatch = 64
 )
 
 var errClosed = errors.New("session closed")
@@ -111,6 +117,8 @@ type winSession struct {
 	imgW, imgH int
 	lastSent   time.Time // when NextFrame last returned a frame
 	refines    int       // re-encodes of img since it last changed
+	// shotChanged: a Screenshot captured a changed picture that NextFrame has not encoded yet.
+	shotChanged bool
 
 	enc        *h264Encoder
 	encW, encH int
@@ -626,6 +634,10 @@ func (s *winSession) poll() (*VideoFrame, time.Duration, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	if s.shotChanged {
+		// The change was consumed by a Screenshot capture; the viewer still needs it.
+		changed, s.shotChanged = true, false
+	}
 	if changed {
 		s.refines = 0
 		f, err := s.encode()
@@ -873,6 +885,94 @@ func (s *winSession) Key(code string, down bool) error {
 		delete(s.heldKeys, code)
 	}
 	return sendInputs([]input{keyInput(k, down)})
+}
+
+// TypeText injects text as KEYEVENTF_UNICODE packets, one per UTF-16 code unit, so the
+// keyboard layout plays no part; "\n" and "\t" press Return and Tab.
+func (s *winSession) TypeText(text string) error {
+	if s.isClosed() {
+		return errClosed
+	}
+	units := typedUTF16(text)
+	enter, tab := winScancodes["Enter"], winScancodes["Tab"]
+	ins := make([]input, 0, typeBatch+2)
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
+	for i, u := range units {
+		switch u {
+		case '\n':
+			ins = append(ins, keyInput(enter, true), keyInput(enter, false))
+		case '\t':
+			ins = append(ins, keyInput(tab, true), keyInput(tab, false))
+		default:
+			ins = append(ins, unicodeInput(u, true), unicodeInput(u, false))
+		}
+		if len(ins) >= typeBatch || i == len(units)-1 {
+			if err := sendInputs(ins); err != nil {
+				return err
+			}
+			ins = ins[:0]
+		}
+	}
+	return nil
+}
+
+// Screenshot captures the display now through the video path's own capturer, under mu like
+// poll, so it never races NextFrame. A change it captures is remembered in shotChanged so
+// NextFrame still encodes that picture. Only scaling runs under mu; JPEG encoding does not.
+func (s *winSession) Screenshot(maxW, maxH int) ([]byte, int, int, error) {
+	deadline := time.Now().Add(shotTimeout)
+	for {
+		s.mu.Lock()
+		img, wait, err := s.shotLocked(maxW, maxH)
+		s.mu.Unlock()
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if img != nil {
+			jpg, err := encodeJPEG(img)
+			return jpg, img.Rect.Dx(), img.Rect.Dy(), err
+		}
+		if time.Now().Add(wait).After(deadline) {
+			return nil, 0, 0, errors.New("no screen picture available")
+		}
+		select {
+		case <-s.done:
+			return nil, 0, 0, errClosed
+		case <-time.After(wait):
+		}
+	}
+}
+
+// shotLocked refreshes s.img and returns it scaled, or how long to wait before trying again
+// when there is no picture yet. Called with mu held.
+func (s *winSession) shotLocked(maxW, maxH int) (*image.RGBA, time.Duration, error) {
+	if s.closed.Load() {
+		return nil, 0, errClosed
+	}
+	x, y, w, h, err := s.display()
+	if err != nil {
+		return nil, 0, err
+	}
+	wait := displayCheckInterval
+	if w > 0 {
+		// DDA returns at once with the updates accumulated since the last capture, or waits
+		// up to ddaWaitSlice for one; GDI grabs the screen as it is.
+		var changed bool
+		changed, wait, err = s.capture(x, y, w, h, ddaWaitSlice)
+		if err != nil {
+			return nil, 0, err
+		}
+		if changed {
+			s.shotChanged = true
+		}
+		wait = max(wait, ddaWaitSlice)
+	}
+	// With the display briefly unusable (w == 0) the last picture is still the best answer.
+	if s.img == nil {
+		return nil, wait, nil
+	}
+	return scaleBGRA(s.img, 4*s.imgW, s.imgW, s.imgH, maxW, maxH), 0, nil
 }
 
 func (s *winSession) ReleaseAll() error {

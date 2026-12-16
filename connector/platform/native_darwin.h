@@ -54,5 +54,28 @@ void dr_mouse_move(void *s, int x, int y);
 void dr_mouse_button(void *s, int button, int down);
 void dr_scroll(void *s, int dx, int dy);
 void dr_key(void *s, int keycode, int down);
+// Types n UTF-16 code units as Unicode keyboard events with no modifier flags; '\n' and '\t'
+// press Return and Tab.
+void dr_type_text(void *s, const uint16_t *text, int n);
+
+// The latest captured picture, locked for reading. Planar formats fill both planes.
+typedef struct {
+    uint32_t format;          // CoreVideo pixel format type (FourCC)
+    int width, height;
+    const uint8_t *plane[2];
+    int stride[2];            // bytes per row of each plane
+    int rows[2];              // rows of each plane
+} dr_picture;
+
+// Retains and read-locks the latest captured picture. Returns a handle for dr_picture_unlock,
+// or NULL if nothing has been captured yet. Thread-safe.
+void *dr_picture_lock(void *s, dr_picture *out);
+void dr_picture_unlock(void *picture);
+
+// General pasteboard. dr_clipboard_text returns a malloc'd UTF-8 copy (free it), or NULL when
+// the pasteboard holds no text.
+long long dr_clipboard_seq(void);
+char *dr_clipboard_text(void);
+int dr_set_clipboard_text(const char *text, int len);
 
 #endif

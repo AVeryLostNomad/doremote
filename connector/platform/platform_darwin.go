@@ -2,7 +2,7 @@ package platform
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework Foundation -framework CoreGraphics -framework ApplicationServices -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework VideoToolbox
+#cgo LDFLAGS: -framework Foundation -framework AppKit -framework CoreGraphics -framework ApplicationServices -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework VideoToolbox
 #include <stdlib.h>
 #include "native_darwin.h"
 */
@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"os"
 	"os/exec"
@@ -306,6 +307,96 @@ func (s *darwinSession) Key(code string, down bool) error {
 		delete(s.held, code)
 	}
 	return s.with(func(p unsafe.Pointer) { C.dr_key(p, C.int(kc), cbool(down)) })
+}
+
+func (s *darwinSession) TypeText(text string) error {
+	units := typedUTF16(text)
+	if len(units) == 0 {
+		return nil
+	}
+	return s.with(func(p unsafe.Pointer) {
+		C.dr_type_text(p, (*C.uint16_t)(unsafe.Pointer(&units[0])), C.int(len(units)))
+	})
+}
+
+// CoreVideo pixel format types (FourCC).
+const (
+	cvPixelFormat32BGRA = 'B'<<24 | 'G'<<16 | 'R'<<8 | 'A'
+	// NV12, video range: what startCapture asks ScreenCaptureKit for, with the BT.709 matrix.
+	cvPixelFormat420v = '4'<<24 | '2'<<16 | '0'<<8 | 'v'
+)
+
+// Screenshot scales the picture ScreenCaptureKit delivered last. SCK delivers a picture on
+// every screen change whether or not NextFrame is encoding, so it is current; reading it does
+// not affect which frames NextFrame returns.
+func (s *darwinSession) Screenshot(maxW, maxH int) ([]byte, int, int, error) {
+	var img *image.RGBA
+	var err error
+	if e := s.with(func(p unsafe.Pointer) { img, err = latestPicture(p, maxW, maxH) }); e != nil {
+		return nil, 0, 0, e
+	}
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	jpg, err := encodeJPEG(img)
+	return jpg, img.Rect.Dx(), img.Rect.Dy(), err
+}
+
+// latestPicture converts the latest captured picture to RGBA fitting maxW×maxH.
+func latestPicture(p unsafe.Pointer, maxW, maxH int) (*image.RGBA, error) {
+	var pic C.dr_picture
+	h := C.dr_picture_lock(p, &pic)
+	if h == nil {
+		return nil, errors.New("no screen picture captured yet")
+	}
+	defer C.dr_picture_unlock(h)
+	w, ht := int(pic.width), int(pic.height)
+	plane := func(i int) []byte {
+		if pic.plane[i] == nil {
+			return nil
+		}
+		return unsafe.Slice((*byte)(unsafe.Pointer(pic.plane[i])), int(pic.stride[i])*int(pic.rows[i]))
+	}
+	switch uint32(pic.format) {
+	case cvPixelFormat32BGRA:
+		if plane(0) == nil {
+			return nil, errors.New("captured picture has no pixels")
+		}
+		return scaleBGRA(plane(0), int(pic.stride[0]), w, ht, maxW, maxH), nil
+	case cvPixelFormat420v:
+		y, uv := plane(0), plane(1)
+		if y == nil || uv == nil {
+			return nil, errors.New("captured picture has no pixels")
+		}
+		bgra := make([]byte, 4*w*ht)
+		nv12ToBGRA(bgra, 4*w, y, int(pic.stride[0]), uv, int(pic.stride[1]), w, ht)
+		return scaleBGRA(bgra, 4*w, w, ht, maxW, maxH), nil
+	default:
+		return nil, fmt.Errorf("captured picture has unsupported pixel format 0x%08x", uint32(pic.format))
+	}
+}
+
+// ClipboardSeq returns the general pasteboard's change count.
+func ClipboardSeq() uint64 { return uint64(C.dr_clipboard_seq()) }
+
+// ClipboardText returns the general pasteboard's text, or "" when it holds none.
+func ClipboardText() (string, error) {
+	p := C.dr_clipboard_text()
+	if p == nil {
+		return "", nil
+	}
+	defer C.free(unsafe.Pointer(p))
+	return C.GoString(p), nil
+}
+
+// SetClipboardText replaces the general pasteboard's contents with text.
+func SetClipboardText(text string) error {
+	cs := C.CString(text)
+	defer C.free(unsafe.Pointer(cs))
+	if C.dr_set_clipboard_text(cs, C.int(len(text))) == 0 {
+		return errors.New("could not write the pasteboard")
+	}
+	return nil
 }
 
 func (s *darwinSession) ReleaseAll() error {

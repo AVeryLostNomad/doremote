@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -666,6 +667,73 @@ void dr_stop(void *p) {
     free(s);
 }
 
+// ---- Screenshot ----
+
+// The latest picture is whatever SCK delivered last: it delivers on every screen change,
+// independently of dr_next_video, so it is current even while no frames are encoded.
+void *dr_picture_lock(void *p, dr_picture *out) {
+    DRCapture *c = ((DRSession *)p)->capture;
+    memset(out, 0, sizeof *out);
+    if (!c) return NULL;
+    CVPixelBufferRef pb = NULL;
+    pthread_mutex_lock(&c->mu);
+    if (c->latest) pb = CVPixelBufferRetain(c->latest);
+    pthread_mutex_unlock(&c->mu);
+    if (!pb) return NULL;
+    if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        CVPixelBufferRelease(pb);
+        return NULL;
+    }
+    out->format = CVPixelBufferGetPixelFormatType(pb);
+    out->width = (int)CVPixelBufferGetWidth(pb);
+    out->height = (int)CVPixelBufferGetHeight(pb);
+    if (CVPixelBufferIsPlanar(pb)) {
+        size_t n = CVPixelBufferGetPlaneCount(pb);
+        for (size_t i = 0; i < n && i < 2; i++) {
+            out->plane[i] = CVPixelBufferGetBaseAddressOfPlane(pb, i);
+            out->stride[i] = (int)CVPixelBufferGetBytesPerRowOfPlane(pb, i);
+            out->rows[i] = (int)CVPixelBufferGetHeightOfPlane(pb, i);
+        }
+    } else {
+        out->plane[0] = CVPixelBufferGetBaseAddress(pb);
+        out->stride[0] = (int)CVPixelBufferGetBytesPerRow(pb);
+        out->rows[0] = out->height;
+    }
+    return pb;
+}
+
+void dr_picture_unlock(void *picture) {
+    CVPixelBufferRef pb = picture;
+    CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferRelease(pb);
+}
+
+// ---- Clipboard ----
+
+long long dr_clipboard_seq(void) {
+    @autoreleasepool {
+        return (long long)NSPasteboard.generalPasteboard.changeCount;
+    }
+}
+
+char *dr_clipboard_text(void) {
+    @autoreleasepool {
+        NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        const char *utf8 = text.UTF8String;
+        return utf8 ? strdup(utf8) : NULL;
+    }
+}
+
+int dr_set_clipboard_text(const char *text, int len) {
+    @autoreleasepool {
+        NSString *str = [[NSString alloc] initWithBytes:text length:(NSUInteger)len encoding:NSUTF8StringEncoding];
+        if (!str) return 0;
+        NSPasteboard *pb = NSPasteboard.generalPasteboard;
+        [pb clearContents];
+        return [pb setString:str forType:NSPasteboardTypeString] ? 1 : 0;
+    }
+}
+
 // ---- Input ----
 
 static CGPoint toGlobal(DRSession *s, int x, int y) {
@@ -675,11 +743,15 @@ static CGPoint toGlobal(DRSession *s, int x, int y) {
     return CGPointMake(gx, gy);
 }
 
-static void post(DRSession *s, CGEventRef ev) {
+static void postWithFlags(CGEventRef ev, CGEventFlags flags) {
     if (!ev) return;
-    CGEventSetFlags(ev, s->flags | (CGEventGetFlags(ev) & kCGEventFlagMaskNonCoalesced));
+    CGEventSetFlags(ev, flags | (CGEventGetFlags(ev) & kCGEventFlagMaskNonCoalesced));
     CGEventPost(kCGHIDEventTap, ev);
     CFRelease(ev);
+}
+
+static void post(DRSession *s, CGEventRef ev) {
+    postWithFlags(ev, s->flags);
 }
 
 void dr_mouse_move(void *p, int x, int y) {
@@ -752,6 +824,33 @@ static CGEventFlags recomputeFlags(CGEventFlags held, int capsLock) {
     if (f & (0x08 | 0x10)) f |= kCGEventFlagMaskCommand;
     if (capsLock) f |= kCGEventFlagMaskAlphaShift;
     return f;
+}
+
+// Text events carry no modifier flags, so held modifiers don't turn them into shortcuts.
+static void pressKey(DRSession *s, CGKeyCode keycode) {
+    postWithFlags(CGEventCreateKeyboardEvent(s->source, keycode, true), 0);
+    postWithFlags(CGEventCreateKeyboardEvent(s->source, keycode, false), 0);
+}
+
+void dr_type_text(void *p, const uint16_t *text, int n) {
+    DRSession *s = p;
+    for (int i = 0; i < n;) {
+        if (text[i] == '\n' || text[i] == '\t') {
+            pressKey(s, text[i] == '\n' ? 36 : 48); // Return, Tab
+            i++;
+            continue;
+        }
+        // CGEventKeyboardSetUnicodeString takes at most 20 units; never split a surrogate pair.
+        int j = i;
+        while (j < n && j - i < 20 && text[j] != '\n' && text[j] != '\t') j++;
+        if (j < n && j - i == 20 && CFStringIsSurrogateHighCharacter(text[j - 1])) j--;
+        for (int down = 1; down >= 0; down--) {
+            CGEventRef ev = CGEventCreateKeyboardEvent(s->source, 0, down ? true : false);
+            if (ev) CGEventKeyboardSetUnicodeString(ev, (UniCharCount)(j - i), (const UniChar *)(text + i));
+            postWithFlags(ev, 0);
+        }
+        i = j;
+    }
 }
 
 void dr_key(void *p, int keycode, int down) {

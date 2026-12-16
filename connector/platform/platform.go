@@ -6,6 +6,9 @@
 //	func Preflight() error                  // check/prompt permissions or driver presence
 //	func Recover() error                    // restore displays left isolated by a crashed run
 //	func Start(opts Options) (Session, error)
+//	func ClipboardSeq() uint64              // changes whenever the host clipboard's contents change
+//	func ClipboardText() (string, error)    // "" when the clipboard holds no text
+//	func SetClipboardText(text string) error
 package platform
 
 import (
@@ -65,6 +68,13 @@ type Session interface {
 	Scroll(dx, dy float64) error
 	// Key takes a DOM KeyboardEvent.code; unknown codes are ignored.
 	Key(code string, down bool) error
+	// TypeText injects text as Unicode, independent of the keyboard layout and held modifiers.
+	// "\n" and "\r\n" press Return, "\t" presses Tab; other control characters are dropped.
+	TypeText(text string) error
+	// Screenshot returns the display's current picture as a JPEG scaled to fit maxW×maxH
+	// (aspect preserved, never enlarged) and the JPEG's dimensions. Safe to call concurrently
+	// with NextFrame and input; it does not change which frames NextFrame returns.
+	Screenshot(maxW, maxH int) (jpeg []byte, w, h int, err error)
 	ReleaseAll() error
 	// Close restores the original display layout and removes the virtual display. Idempotent.
 	Close() error

@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image/jpeg"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/joey/doremote/connector/platform"
@@ -109,6 +113,31 @@ func selftest(width, height int, isolate bool, out string) error {
 		return err
 	}
 	fmt.Printf("     wrote %s\n", out)
+
+	t = time.Now()
+	jpg, sw, sh, err := sess.Screenshot(shotMaxW, shotMaxH)
+	if err != nil {
+		return fmt.Errorf("screenshot: %w", err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(jpg))
+	if err != nil {
+		return fmt.Errorf("screenshot is not a JPEG: %w", err)
+	}
+	if b := img.Bounds(); b.Dx() != sw || b.Dy() != sh {
+		return fmt.Errorf("screenshot JPEG is %dx%d, reported %dx%d", b.Dx(), b.Dy(), sw, sh)
+	}
+	step(fmt.Sprintf("screenshot %dx%d (%d KiB)", sw, sh, len(jpg)/1024), t)
+	shotOut := strings.TrimSuffix(out, filepath.Ext(out)) + ".jpg"
+	if err := os.WriteFile(shotOut, jpg, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("     wrote %s\n", shotOut)
+
+	t = time.Now()
+	if err := sess.TypeText("doremote"); err != nil {
+		return fmt.Errorf("type text: %w", err)
+	}
+	step("type text", t)
 
 	t = time.Now()
 	if err := sess.Close(); err != nil {
