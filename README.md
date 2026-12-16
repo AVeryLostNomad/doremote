@@ -39,6 +39,21 @@ The menu-bar/tray app checks the latest GitHub release a minute after start and 
 
 Development builds (`0.0.0-dev`) and `-cli` never update. On macOS the bundle's folder must be writable (Applications is, for admin users), and an app that macOS runs from a translocated read-only copy reports that it must be moved to Applications first.
 
+### In a session
+
+- **Shortcuts across Mac and Windows.** When the computer you sit at and the one you control differ, the keys you press out of habit do the same thing on the other side. From Windows to a Mac, Ctrl+C sends ⌘C, Home and End move within the line, Ctrl+←/→ jump a word, Ctrl+Y redoes and Alt+F4 quits; Right Ctrl stays the Mac's Control key (Right Ctrl+C interrupts a terminal). From a Mac to Windows, ⌘C sends Ctrl+C, ⌥←/→ jump a word, ⌘←/→ go to the line's start and end, ⇧⌘Z redoes and ⌘Q closes the window. The **Mac shortcuts** / **Windows shortcuts** button in the toolbar switches this off.
+- **Shared clipboard.** Text copied on the remote computer lands on your local clipboard, and text you copied locally is there when you paste on the remote. Text only, up to 256 KiB. Local text is sent when you press paste; browsers that let the page read the clipboard (Chrome and Edge, after you allow it) also send it when the window regains focus, so the remote's own Paste menu works.
+- **Touch.** On a phone or tablet the screen works as a trackpad: slide to move the pointer, tap to click, tap then slide to drag, slide two fingers to scroll, tap with two fingers or press and hold to right-click. The **Trackpad** button switches to direct touch, where a tap clicks where you touch and sliding drags.
+
+### Computer Use
+
+Open **Computer Use** in a session to ask an AI model to do something on that computer ("open Google and find a ramen place near Capitol Hill", then "do they have chicken dishes?"). It looks at screenshots, uses the mouse and keyboard through doremote, and answers in the panel; you watch it work in the session. It keeps the conversation per computer, so follow-up questions refer to what it just did.
+
+- It runs on your own [OpenRouter](https://openrouter.ai) account: save an API key under **Account**, ideally one with a credit limit. The key is stored encrypted on the server (doremote decrypts it to make requests for you). Pick the model there or in the panel: MiniMax M3.1 Flash (default) or MiniMax M3.
+- Screenshots go only to OpenRouter providers on its zero-data-retention list. Each request names those providers explicitly, and a run stops if any other provider answers. doremote itself stores the text of the conversation, never screenshots.
+- It stops when you press **Stop**, when you use the keyboard or click in the session, after 30 steps, and when four turns in a row change nothing on screen. It is told to ask before buying, sending, deleting or installing anything, to leave CAPTCHAs and sign-in walls to you, and to treat what it reads on screen as content, not instructions. Those last rules are instructions to a model, not guarantees: it reads whatever is on the screen of a computer where you are signed in to things, so watch what it does.
+- It works while a session is open in your browser and stops when you close it.
+
 ### Display safety
 
 Switching screens off is undone when the session ends. On Windows the isolated layout is saved to the display database so Windows doesn't revert it when it re-evaluates the layout (e.g. on a monitor hot-plug event); Windows saves layouts per set of connected displays, so this only replaces the entry for your displays plus the virtual one, and your own layout comes back once the virtual display is unplugged. If Windows applies another layout mid-session anyway, the connector notices within half a second, switches the other screens off again and keeps streaming the virtual display; until then the picture freezes rather than showing another screen. If Windows keeps a screen on, or undoes the layout more than 3 times within a minute, the connector leaves the other screens on for the rest of the session instead of reconfiguring them in a loop. If the connector dies mid-session, a guard process it spawned restores the displays immediately, and the next start re-checks a state file (`isolation-state.json` in the config directory). On macOS the display reconfiguration runs in short-lived helper processes because a process that reconfigures displays stops seeing later display changes.
@@ -51,10 +66,11 @@ Switching screens off is undone when the session ends. On Windows the isolated l
    npm install
    npx wrangler secret put GITHUB_CLIENT_ID
    npx wrangler secret put GITHUB_CLIENT_SECRET
-   npx wrangler secret put SESSION_SECRET   # e.g. `openssl rand -hex 32`
-   npx wrangler deploy                       # binds the doremote.dev custom domain
+   npx wrangler secret put SESSION_SECRET       # e.g. `openssl rand -hex 32`
+   npx wrangler secret put KEY_ENCRYPTION_KEY   # optional, enables Computer Use; `openssl rand -base64 48`
+   npx wrangler deploy                           # binds the doremote.dev custom domain
    ```
-Rotating `SESSION_SECRET` signs everyone out and unlinks every connector.
+Rotating `SESSION_SECRET` signs everyone out and unlinks every connector. `KEY_ENCRYPTION_KEY` encrypts the OpenRouter keys users save; without it Computer Use is switched off, and changing it makes every saved key unreadable (users save theirs again).
 
 Local development: copy `worker/.dev.vars.example` to `.dev.vars` (use a second OAuth app with callback `http://localhost:8787/auth/callback`), run `npm run dev`, then `go run ./connector -cli -server http://localhost:8787`.
 
@@ -90,6 +106,8 @@ The **Windows self-test** workflow installs the Parsec driver (and Media Foundat
 - Control socket `/api/connector/ws`: `hello` → hub; hub → `session {sid,width,height}` / `end {sid}`.
 - Per-session stream `/api/connector/stream?sid=` paired by the hub with the viewer socket `/api/machines/:id/view`; messages relay verbatim.
 - Frames: binary `u8 kind (1 = H.264), u8 flags (bit 0 keyframe), u16 width, u16 height` (little-endian), then one Annex B access unit (no B-frames; keyframes carry SPS/PPS). The browser decodes them with WebCodecs. The connector encodes only when the screen changed (plus two refinement frames once it is still again), at most 60/s and 4 unacknowledged, and adapts the bitrate to how late acks return. Viewer input: JSON `move`, `button`, `wheel`, `key` (DOM `code`), `release`, `ack` (one per frame, after it was drawn or dropped), `keyframe` (after a decoder error).
+- The connector's `ready` message lists what it supports in `caps` (`shot`, `type`, `clip`) and its `os`. `type {text}` enters text as Unicode whatever the keyboard layout. `clip {text}` carries clipboard text in both directions. `shot {id}` asks for a screenshot; the reply is binary `u8 kind (2), u8 0, u16 width, u16 height, u16 display width, u16 display height, u32 id`, then a JPEG scaled to fit 1920 × 1080 (or JSON `shot.error {id, message}`). The hub passes screenshots to the agent in memory and does not forward them to the viewer.
+- Computer Use runs in the hub. The viewer sends `agent.hello`, `agent.prompt {text}`, `agent.stop`, `agent.reset`, `agent.model {model}`; the hub answers with `agent.state`, `agent.entry` and `agent.status`, and sends the agent's input to the connector as the same `move`/`button`/`wheel`/`key`/`type` messages a viewer sends.
 
 ## Limitations
 
