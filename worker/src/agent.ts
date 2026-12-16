@@ -24,10 +24,11 @@ const MAX_STEPS = 30;
 /** A run stops when this many turns in a row leave the screen exactly as it was. */
 const MAX_UNCHANGED_TURNS = 4;
 /** Screenshots older than the newest KEEP_IMAGES are sent to the model as a text placeholder. */
-const KEEP_IMAGES = 2;
+const KEEP_IMAGES = 3;
 /** Time for the screen to react to the last action before it is captured. */
 const SETTLE_MS = 700;
 const MAX_PROMPT_CHARS = 4000;
+const MAX_NOTE_CHARS = 500;
 const MAX_TYPE_CHARS = 5000;
 const MAX_HISTORY_CHARS = 400_000;
 const MAX_HISTORY_ENTRIES = 600;
@@ -231,44 +232,58 @@ export async function checkOpenRouterKey(key: string): Promise<KeyCheck> {
   return { ok: true, limited, message: "" };
 }
 
-const TOOLS = [
-  {
-    type: "function",
-    function: {
-      name: "computer",
-      description:
-        "Operate the computer's mouse and keyboard. x and y are pixels of the most recent screenshot " +
-        "(0,0 is its top-left corner; each screenshot states its width and height). " +
-        "After all calls of a turn have run you receive a new screenshot.",
-      parameters: {
-        type: "object",
-        properties: {
-          action: {
-            type: "string",
-            enum: ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "wait"],
+/** `canOpenUrl`: the machine's connector can open an address in the default browser. */
+function toolsFor(canOpenUrl: boolean): Array<Record<string, unknown>> {
+  const actions = ["click", "double_click", "right_click", "move", "drag", "scroll", "type", "key", "wait"];
+  return [
+    {
+      type: "function",
+      function: {
+        name: "computer",
+        description:
+          "Operate the computer's mouse and keyboard. x and y are pixels of the most recent screenshot " +
+          "(0,0 is its top-left corner; each screenshot states its width and height). " +
+          "After all calls of a turn have run you receive a new screenshot.",
+        parameters: {
+          type: "object",
+          properties: {
+            action: { type: "string", enum: canOpenUrl ? ["open_url", ...actions] : actions },
+            ...(canOpenUrl
+              ? {
+                  url: {
+                    type: "string",
+                    description:
+                      "open_url: an https address. Opens it in the user's default web browser, in a new tab of the window that is already open if there is one.",
+                  },
+                }
+              : {}),
+            ...TOOL_PROPERTIES,
           },
-          x: { type: "integer", description: "Target x for click, double_click, right_click, move, scroll; start x for drag." },
-          y: { type: "integer", description: "Target y, as for x." },
-          to_x: { type: "integer", description: "drag: x where the button is released." },
-          to_y: { type: "integer", description: "drag: y where the button is released." },
-          direction: { type: "string", enum: ["up", "down", "left", "right"], description: "scroll: which way to scroll." },
-          amount: { type: "integer", description: "scroll: wheel notches, 1 to 30. 3 is about a third of a page." },
-          text: { type: "string", description: "type: text to enter at the keyboard focus. \\n presses Enter." },
-          keys: {
-            type: "string",
-            description:
-              "key: one key or chord such as enter, escape, tab, ctrl+l, cmd+space, alt+f4, shift+tab, ctrl+shift+t. " +
-              "Several chords separated by spaces are pressed in order.",
-          },
-          ms: { type: "integer", description: "wait: milliseconds to wait, at most 5000." },
+          required: ["action"],
         },
-        required: ["action"],
       },
     },
-  },
-];
+  ];
+}
 
-function systemPrompt(os: string, machineName: string): string {
+const TOOL_PROPERTIES = {
+  x: { type: "integer", description: "Target x for click, double_click, right_click, move, scroll; start x for drag." },
+  y: { type: "integer", description: "Target y, as for x." },
+  to_x: { type: "integer", description: "drag: x where the button is released." },
+  to_y: { type: "integer", description: "drag: y where the button is released." },
+  direction: { type: "string", enum: ["up", "down", "left", "right"], description: "scroll: which way to scroll." },
+  amount: { type: "integer", description: "scroll: wheel notches, 1 to 30. 3 is about a third of a page." },
+  text: { type: "string", description: "type: text to enter at the keyboard focus. \\n presses Enter." },
+  keys: {
+    type: "string",
+    description:
+      "key: one key or chord such as enter, escape, tab, ctrl+l, cmd+space, alt+f4, shift+tab, ctrl+shift+t. " +
+      "Several chords separated by spaces are pressed in order.",
+  },
+  ms: { type: "integer", description: "wait: milliseconds to wait, at most 5000." },
+};
+
+function systemPrompt(os: string, machineName: string, canOpenUrl: boolean): string {
   const mac = os === "darwin";
   const lines = [
     `You operate the user's ${mac ? "macOS" : "Windows"} computer "${machineName}" through the \`computer\` tool. ` +
@@ -277,12 +292,17 @@ function systemPrompt(os: string, machineName: string): string {
     "",
     "How to work:",
     "- Every turn you get a screenshot. Decide from what is actually on screen; never assume an action worked before you see it.",
-    "- Work out what the request needs. \"Open Google\" needs a web browser: use a browser window that is already open, otherwise start one.",
+    "- Work out what the request needs. \"Open Google\" means opening google.com in a web browser.",
+    canOpenUrl
+      ? "- To open any website use the open_url action. It uses the user's own default browser and the window that is already open. Never start Safari, Chrome, Edge or any other browser yourself, by name or by icon."
+      : "- To open a website use a browser window that is already open (new tab), otherwise start a browser.",
     mac
-      ? "- Start apps with Spotlight: keys cmd+space, type the app name, keys enter. New browser tab: cmd+t. Address bar: cmd+l."
-      : "- Start apps from the Start menu: keys win, type the app name, keys enter. New browser tab: ctrl+t. Address bar: ctrl+l.",
+      ? "- In a browser, new tab is cmd+t and the address bar is cmd+l. Start other apps with the launcher: keys cmd+space, type the app name, keys enter."
+      : "- In a browser, new tab is ctrl+t and the address bar is ctrl+l. Start other apps from the Start menu: keys win, type the app name, keys enter.",
     "- Prefer the keyboard when it is reliable, and put several calls in one turn when the outcome is predictable (focus the address bar, type the address, press enter).",
-    "- To read a long page, scroll and look again. To find something on a page, the browser's find shortcut is faster than scrolling.",
+    `- You only see the last ${KEEP_IMAGES} screenshots; older ones are gone. Whatever you will need later (a name, a price, what a page says about the question) must go into your reply text in the turn you see it, before you scroll or leave the page.`,
+    "- Read a long page top to bottom: scroll down about 8 at a time, note what matters, and do not go back over what you have read. To find one thing on a page, the browser's find shortcut is faster.",
+    `- You have ${MAX_STEPS} turns per request. Answer as soon as you can; an answer that says what you found and what you could not check is better than running out.`,
     "- Follow-up messages refer to the conversation so far and to what is on screen. \"Do they have chicken dishes?\" after looking up a restaurant is about that restaurant.",
     "- When the task is done or you have the answer, reply without calling the tool. Lead with the answer, in short Markdown; use a list or table when it helps. Say where on screen or on which page you found it.",
     "- If something is in the way (a sign-in, a missing app, an error) or two attempts at the same thing failed, stop and say what is in the way. Do not keep trying variations.",
@@ -306,17 +326,22 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** With `mayAct` false the model is told to answer in text only (the last turn of a request). */
 async function complete(
   apiKey: string,
   model: string,
   zdr: ZdrList,
   messages: ChatMessage[],
+  tools: Array<Record<string, unknown>>,
+  mayAct: boolean,
   signal: AbortSignal,
 ): Promise<Completion> {
   const body = JSON.stringify({
     model,
     messages,
-    tools: TOOLS,
+    // The tool stays declared on the last turn: the conversation is full of calls to it.
+    tools,
+    ...(mayAct ? {} : { tool_choice: "none" }),
     max_tokens: 4096,
     usage: { include: true },
     // Zero data retention is enforced three ways: OpenRouter's own filter, an explicit allowlist
@@ -379,8 +404,15 @@ async function complete(
       const args = typeof call.function.arguments === "string" ? call.function.arguments : "{}";
       calls.push({ id: typeof call.id === "string" && call.id ? call.id : crypto.randomUUID(), name, args });
     }
+    let text = typeof message.content === "string" ? message.content.trim() : "";
+    // Some models think in a separate field and send bare tool calls. That thinking is where
+    // they note what they saw, and it is the only memory of a screenshot once it is dropped.
+    if (!text && calls.length > 0 && typeof message.reasoning === "string") {
+      const thought = message.reasoning.trim().replace(/\s+/g, " ");
+      text = thought.length > MAX_NOTE_CHARS ? `${thought.slice(0, MAX_NOTE_CHARS)}…` : thought;
+    }
     return {
-      text: typeof message.content === "string" ? message.content.trim() : "",
+      text,
       calls,
       cost: typeof json?.usage?.cost === "number" ? json.usage.cost : 0,
     };
@@ -536,7 +568,13 @@ function integer(value: unknown): number | null {
 }
 
 /** Runs one tool call and returns the text result the model sees. */
-async function execute(call: ToolCall, shot: Shot, host: AgentHost, signal: AbortSignal): Promise<string> {
+async function execute(
+  call: ToolCall,
+  shot: Shot,
+  host: AgentHost,
+  canOpenUrl: boolean,
+  signal: AbortSignal,
+): Promise<string> {
   if (call.name !== "computer") return `Unknown tool "${call.name}". The only tool is computer.`;
   let args: Record<string, unknown>;
   try {
@@ -568,6 +606,24 @@ async function execute(call: ToolCall, shot: Shot, host: AgentHost, signal: Abor
   };
 
   switch (args.action) {
+    case "open_url": {
+      if (!canOpenUrl) return "open_url is not available on this computer. Use a browser window with the keyboard and mouse.";
+      const raw = typeof args.url === "string" ? args.url.trim() : "";
+      let url: URL;
+      try {
+        // "google.com" is what a person would type; the connector only accepts full addresses.
+        url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`);
+      } catch {
+        return `"${raw}" is not a web address. Nothing was opened.`;
+      }
+      if ((url.protocol !== "https:" && url.protocol !== "http:") || !url.hostname) {
+        return "Only http and https addresses can be opened. Nothing was opened.";
+      }
+      host.input({ t: "open", url: url.href });
+      // A browser needs a moment to come forward and start loading.
+      await sleep(1500, signal);
+      return "Done.";
+    }
     case "click":
     case "double_click":
     case "right_click": {
@@ -655,6 +711,8 @@ export interface RunOptions {
   zdr: ZdrList;
   os: string;
   machineName: string;
+  /** The machine's connector supports the `open` message. */
+  canOpenUrl: boolean;
   /** The conversation, already ending with the user's new message. Mutated as the run goes. */
   entries: Entry[];
   /** Screenshot data URLs by shot id, kept in memory only. */
@@ -692,25 +750,36 @@ export async function runAgent(o: RunOptions): Promise<void> {
   };
 
   try {
-    const system = systemPrompt(o.os, o.machineName);
+    const system = systemPrompt(o.os, o.machineName, o.canOpenUrl);
+    const tools = toolsFor(o.canOpenUrl);
     let shot = await look();
     for (;;) {
-      if (steps >= MAX_STEPS) {
-        note = `Stopped after ${MAX_STEPS} steps. Send a message to continue.`;
-        break;
+      // The last turn is spent on an answer, so a long task ends with what was found, not silence.
+      const lastTurn = steps === MAX_STEPS - 1;
+      const messages = buildMessages(system, entries, images);
+      if (lastTurn) {
+        messages.push({
+          role: "user",
+          content:
+            "You are out of turns for this request. Reply now without calling the tool: give the answer as far as you found it, and say what you could not check. The user can send another message to continue.",
+        });
       }
-      status("Thinking");
+      status(lastTurn ? "Writing up" : "Thinking");
       const t0 = Date.now();
-      const reply = await complete(o.apiKey, o.model, o.zdr, buildMessages(system, entries, images), signal);
+      const reply = await complete(o.apiKey, o.model, o.zdr, messages, tools, !lastTurn, signal);
       steps++;
       cost += reply.cost;
-      push({ k: "assistant", text: reply.text, calls: reply.calls, ms: Date.now() - t0, at: Date.now() });
-      if (reply.calls.length === 0) break;
+      const calls = lastTurn ? [] : reply.calls;
+      push({ k: "assistant", text: reply.text, calls, ms: Date.now() - t0, at: Date.now() });
+      if (calls.length === 0) {
+        if (lastTurn) note = `Used all ${MAX_STEPS} turns. Send a message to continue.`;
+        break;
+      }
 
       status("Working on the computer");
       const results: Entry[] = [];
       for (const call of reply.calls) {
-        results.push({ k: "tool", id: call.id, text: await execute(call, shot, host, signal) });
+        results.push({ k: "tool", id: call.id, text: await execute(call, shot, host, o.canOpenUrl, signal) });
       }
       await sleep(SETTLE_MS, signal);
       const before = shot.jpeg;

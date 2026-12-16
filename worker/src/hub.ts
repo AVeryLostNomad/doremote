@@ -592,6 +592,7 @@ export class Hub extends DurableObject<Env> {
         apiKey,
         model,
         zdr,
+        canOpenUrl: caps.includes("open"),
         os: machine.os,
         machineName: machine.name || "this computer",
         entries,

@@ -9,6 +9,8 @@
 //	func ClipboardSeq() uint64              // changes whenever the host clipboard's contents change
 //	func ClipboardText() (string, error)    // "" when the clipboard holds no text
 //	func SetClipboardText(text string) error
+//
+// and, shared by both: OpenURL (an http(s) address in the default browser).
 package platform
 
 import (

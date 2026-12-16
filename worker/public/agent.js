@@ -18,6 +18,8 @@ function describeCall(call) {
   }
   const at = `${a.x}, ${a.y}`;
   switch (a.action) {
+    case "open_url":
+      return `Open ${clip(String(a.url ?? ""), 80)}`;
     case "click":
       return `Click ${at}`;
     case "double_click":

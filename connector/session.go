@@ -57,6 +57,7 @@ type inputMsg struct {
 	DY   float64 `json:"dy"`
 	Code string  `json:"code"`
 	Text string  `json:"text"`
+	URL  string  `json:"url"`
 	ID   uint32  `json:"id"`
 }
 
@@ -82,7 +83,7 @@ func (c *client) stream(ctx context.Context, sid string, width, height int) erro
 
 	w, h := sess.Size()
 	ready := map[string]any{"t": "ready", "width": w, "height": h, "codec": "h264",
-		"os": runtime.GOOS, "caps": []string{"shot", "type", "clip"}}
+		"os": runtime.GOOS, "caps": []string{"shot", "type", "clip", "open"}}
 	if err := sendJSON(ctx, conn, ready); err != nil {
 		return err
 	}
@@ -159,6 +160,8 @@ func readInput(ctx context.Context, conn *websocket.Conn, sess platform.Session,
 			}
 		case "clip":
 			err = clip.set(m.Text)
+		case "open":
+			err = platform.OpenURL(m.URL)
 		}
 		if err != nil {
 			log.Printf("input %s: %v", m.T, err)
