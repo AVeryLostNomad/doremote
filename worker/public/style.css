@@ -1005,6 +1005,19 @@ select.input {
   }
 }
 
+/* The session toolbar runs out of room for labels well before the page does. */
+@media (max-width: 1180px) {
+  .stat,
+  .tool-label {
+    display: none;
+  }
+
+  .tool {
+    width: 34px;
+    padding: 0;
+  }
+}
+
 @media (max-width: 760px) {
   .topbar {
     gap: 12px;
@@ -1015,15 +1028,8 @@ select.input {
     padding: 20px 16px 48px;
   }
 
-  .user-login,
-  .stat,
-  .tool-label {
+  .user-login {
     display: none;
-  }
-
-  .tool {
-    width: 34px;
-    padding: 0;
   }
 
   .toolbar {
